@@ -1,9 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const action = vi.hoisted(() => vi.fn(async () => ({ games: [], fetchedAt: 1 })))
-vi.mock("convex/react", () => ({ useAction: () => action }))
-
 import { GameResults } from "../components/game-results"
 import { FilterPanel } from "../components/filter-panel"
 import { StatsRow } from "../components/stats-row"

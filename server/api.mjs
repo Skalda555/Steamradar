@@ -4,6 +4,9 @@ import { gzipSync } from "node:zlib"
 import { createCatalogStore, normalizeSearch, openCatalogDatabase } from "./db.mjs"
 import { createSteamClient, decodeMetadata } from "./steam.mjs"
 import { scoreGame as scoreMatch } from "./match-score.mjs"
+import { lookupGGDeals } from "./ggdeals.mjs"
+import { fetchFeaturedGames, fetchSteamAppDetails, fetchSteamSpy, searchSteamGames } from "./steam-live.mjs"
+import { handleSteamAuth } from "./steam-auth.mjs"
 
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const STEAM_PAGE_SIZE = 100
@@ -17,7 +20,8 @@ export function createApiServer(options = {}) {
   const requestGapMs = Math.max(1000, Math.min(10_000, Number.isFinite(configuredGapMs) ? configuredGapMs : 1000))
   const autoRefresh = options.autoRefresh ?? true
   const logger = options.logger ?? console
-  const configuredOrigins = options.corsOrigins ?? process.env.STEAMRADAR_CORS_ORIGINS ?? "http://localhost:3000,http://127.0.0.1:3000"
+  const configuredOrigins = options.corsOrigins ?? process.env.STEAMRADAR_CORS_ORIGINS
+    ?? `http://localhost:3000,http://127.0.0.1:3000${process.env.STEAMRADAR_PUBLIC_URL ? `,${process.env.STEAMRADAR_PUBLIC_URL}` : ""}`
   const corsOrigins = new Set((Array.isArray(configuredOrigins) ? configuredOrigins : configuredOrigins.split(","))
     .map((origin) => String(origin).trim()).filter(Boolean))
   const databasePromise = openCatalogDatabase(dbPath)
@@ -26,6 +30,7 @@ export function createApiServer(options = {}) {
   let activeStats = null
   let shuttingDown = false
   const windows = new Map()
+  const ggDealsWindows = new Map()
   const rateLimit = options.rateLimit ?? { limit: 60, windowMs: 60_000 }
   const requestCounter = { count: 0 }
   const steam = options.steam ?? createSteamClient({
@@ -57,7 +62,7 @@ export function createApiServer(options = {}) {
         return
       }
       response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-      response.setHeader("Access-Control-Allow-Headers", "content-type, x-import-token")
+      response.setHeader("Access-Control-Allow-Headers", "authorization, content-type, x-import-token")
       response.setHeader("Access-Control-Max-Age", "600")
       response.writeHead(204)
       response.end()
@@ -71,6 +76,88 @@ export function createApiServer(options = {}) {
     }
     const url = new URL(request.url ?? "/", "http://localhost")
     const store = await storePromise
+
+    if (url.pathname.startsWith("/steam/")) {
+      const authResponse = await handleSteamAuth(toWebRequest(request, url), { fetchImpl: options.fetchImpl ?? fetch })
+      await sendWebResponse(response, authResponse)
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/ggdeals/lookup") {
+      const ggLimit = options.ggDealsRateLimit ?? { limit: 1000, windowMs: 60 * 60 * 1000 }
+      if (!takeRateLimit(ggDealsWindows, ip, ggLimit, Date.now())) {
+        response.setHeader("Retry-After", String(Math.ceil(ggLimit.windowMs / 1000)))
+        sendJson(response, 429, { error: "GG.deals: dosažen hodinový limit. Zkuste to později." }, request)
+        return
+      }
+      const body = await readJsonBody(request)
+      if (!body.ok) { sendJson(response, body.status, { error: body.error }, request); return }
+      try {
+        const result = await (options.ggDealsLookup ?? lookupGGDeals)(body.value.appid, {
+          apiKey: options.ggDealsApiKey ?? process.env.GGDEALS_API_KEY,
+          fetchImpl: options.fetchImpl ?? fetch,
+        })
+        sendJsonNoStore(response, 200, result)
+      } catch (error) {
+        const status = Number.isInteger(error?.status) ? error.status : 502
+        sendJsonNoStore(response, status, { error: safeMessage(error) })
+      }
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/steam/search") {
+      const body = await readJsonBody(request)
+      if (!body.ok) { sendJson(response, body.status, { error: body.error }, request); return }
+      try {
+        sendJsonNoStore(response, 200, await searchSteamGames(body.value.term, options.fetchImpl ?? fetch))
+      } catch (error) {
+        sendJsonNoStore(response, Number.isInteger(error?.status) ? error.status : 502, { error: safeMessage(error) })
+      }
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/steam/featured") {
+      try {
+        sendJsonNoStore(response, 200, await fetchFeaturedGames(options.fetchImpl ?? fetch))
+      } catch (error) {
+        sendJsonNoStore(response, Number.isInteger(error?.status) ? error.status : 502, { error: safeMessage(error) })
+      }
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/steam/detail") {
+      const body = await readJsonBody(request)
+      if (!body.ok) { sendJson(response, body.status, { error: body.error }, request); return }
+      const appid = validAppId(body.value.appid)
+      if (!appid) { sendJson(response, 400, { error: "Neplatné Steam App ID." }, request); return }
+      const fetchedAt = Date.now()
+      const [details, spy] = await Promise.all([
+        fetchSteamAppDetails(appid, options.fetchImpl ?? fetch).catch(() => null),
+        fetchSteamSpy(appid, options.fetchImpl ?? fetch).catch(() => null),
+      ])
+      sendJsonNoStore(response, 200, { appid, details, spy, fetchedAt })
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/steam/wishlist-prices") {
+      const body = await readJsonBody(request)
+      if (!body.ok) { sendJson(response, body.status, { error: body.error }, request); return }
+      if (!Array.isArray(body.value.items) || body.value.items.length > 20) {
+        sendJson(response, 400, { error: "Najednou lze ověřit nejvýše 20 her." }, request)
+        return
+      }
+      const seen = new Set()
+      const items = body.value.items.filter(item => validAppId(item?.appid) && typeof item.name === "string"
+        && item.name.trim().length > 0 && item.name.length <= 180 && !seen.has(item.appid) && seen.add(item.appid))
+      const fetchedAt = Date.now()
+      const enriched = await mapBatches(items, 4, async item => ({
+        appid: item.appid,
+        name: item.name.trim(),
+        details: await fetchSteamAppDetails(item.appid, options.fetchImpl ?? fetch).catch(() => null),
+      }))
+      sendJsonNoStore(response, 200, { items: enriched.filter(item => item.details), fetchedAt })
+      return
+    }
 
     if (request.method === "GET" && url.pathname === "/health") {
       sendJson(response, 200, { ok: true })
@@ -465,6 +552,68 @@ function logProgress(logger, kind, stats) {
 
 function safeMessage(error) {
   return (error instanceof Error ? error.message : "Import se nezdařil.").replace(/[\r\n\t]/g, " ").slice(0, 240)
+}
+
+function validAppId(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= 100_000_000 ? value : null
+}
+
+async function readJsonBody(request, maxBytes = 16_384) {
+  const chunks = []
+  let size = 0
+  try {
+    for await (const chunk of request) {
+      size += chunk.length
+      if (size > maxBytes) return { ok: false, status: 413, error: "Tělo požadavku je příliš velké." }
+      chunks.push(chunk)
+    }
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, status: 400, error: "Neplatné tělo požadavku." }
+    return { ok: true, value }
+  } catch {
+    return { ok: false, status: 400, error: "Tělo požadavku musí být platný JSON." }
+  }
+}
+
+async function mapBatches(items, size, mapItem) {
+  const results = []
+  for (let start = 0; start < items.length; start += size) {
+    results.push(...await Promise.all(items.slice(start, start + size).map(mapItem)))
+  }
+  return results
+}
+
+function toWebRequest(request, url) {
+  const headers = new Headers()
+  for (const [name, raw] of Object.entries(request.headers)) {
+    if (Array.isArray(raw)) raw.forEach(value => headers.append(name, value))
+    else if (typeof raw === "string") headers.set(name, raw)
+  }
+  const configuredUrl = process.env.STEAMRADAR_PUBLIC_API_URL
+  const requestUrl = configuredUrl ? new URL(`${url.pathname}${url.search}`, configuredUrl).toString()
+    : `http://${request.headers.host ?? "localhost"}${url.pathname}${url.search}`
+  return new Request(requestUrl, { method: request.method, headers })
+}
+
+async function sendWebResponse(response, webResponse) {
+  webResponse.headers.forEach((value, name) => {
+    if (name !== "set-cookie") response.setHeader(name, value)
+  })
+  const cookies = webResponse.headers.getSetCookie?.() ?? []
+  if (cookies.length) response.setHeader("set-cookie", cookies)
+  response.writeHead(webResponse.status)
+  response.end(Buffer.from(await webResponse.arrayBuffer()))
+}
+
+function sendJsonNoStore(response, status, value) {
+  if (response.headersSent) return
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    vary: "Origin",
+  })
+  response.end(JSON.stringify(value))
 }
 
 function parseProfile(raw) {

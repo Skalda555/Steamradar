@@ -1,9 +1,8 @@
-import {useAction} from "convex/react"
 import {useCallback,useState,type FormEvent} from "react"
 import {Search,Loader2,ArrowUpRight,X} from "lucide-react"
-import {api} from "../../convex/_generated/api"
 import {PROVIDERS,PROVIDER_META,type MarketplaceQuote} from "../lib/marketplace-pilot"
 import type {VerifiedStoreResult} from "../lib/steam-lookup"
+import {localApiPost} from "../lib/local-api"
 
 type LookupResponse={term:string;items:VerifiedStoreResult[];searchedAt:number}
 function money(cents:number|null):string {
@@ -11,7 +10,6 @@ function money(cents:number|null):string {
   return new Intl.NumberFormat("cs-CZ",{style:"currency",currency:"EUR"}).format(cents/100)
 }
 export function SteamLookupPanel({quotes}:{quotes:MarketplaceQuote[]}){
-  const lookup=useAction(api.steam_lookup.search)
   const [term,setTerm]=useState("")
   const [result,setResult]=useState<LookupResponse|null>(null)
   const [busy,setBusy]=useState(false)
@@ -23,10 +21,10 @@ export function SteamLookupPanel({quotes}:{quotes:MarketplaceQuote[]}){
     if(q.length<2 || q.length>60){setError("Zadejte 2 až 60 znaků názvu hry.");return}
     setBusy(true);setError(null);setResult(null)
     try{
-      const next=await lookup({term:q})
+      const next=await localApiPost<LookupResponse>("/api/steam/search",{term:q})
       setResult(next)
-    }catch{
-      setError("Steam vyhledávání momentálně neodpovídá. Zkuste požadavek opakovat.")
+    }catch(error){
+      setError(error instanceof Error?error.message:"Steam vyhledávání momentálně neodpovídá. Zkuste požadavek opakovat.")
     }finally{setBusy(false)}
   },[lookup,term])
 

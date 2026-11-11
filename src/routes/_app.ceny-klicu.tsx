@@ -1,11 +1,10 @@
 import {createFileRoute} from "@tanstack/react-router"
-import {useAction} from "convex/react"
 import {useCallback,useEffect,useState,type FormEvent} from "react"
 import {ExternalLink,Loader2,Search,ShieldAlert} from "lucide-react"
-import {api} from "../../convex/_generated/api"
 import {GGDealsCompareDialog} from "../components/ggdeals-compare-dialog"
 import type {VerifiedStoreResult} from "../lib/steam-lookup"
 import {FALLBACK_FEATURED,type FeaturedGame} from "../lib/featured-games"
+import {localApiPost} from "../lib/local-api"
 import siteMetadata from "../metadata.json"
 
 const page=siteMetadata["/ceny-klicu"]
@@ -24,8 +23,6 @@ function money(cents:number|null,currency:string|null){
 type SearchResult={term:string;items:VerifiedStoreResult[];searchedAt:number}
 
 function KeyPricePage(){
-  const search=useAction(api.steam_lookup.search)
-  const featuredLive=useAction(api.featured_games.featured)
   const [featuredGames,setFeaturedGames]=useState<FeaturedGame[]>(FALLBACK_FEATURED)
   const [featuredLoading,setFeaturedLoading]=useState(true)
   const [featuredError,setFeaturedError]=useState<string|null>(null)
@@ -40,14 +37,14 @@ function KeyPricePage(){
   const refreshFeatured=useCallback(async()=>{
     setFeaturedLoading(true);setFeaturedError(null)
     try{
-      const data=await featuredLive({})
+      const data=await localApiPost<{games:FeaturedGame[];fetchedAt:number}>("/api/steam/featured")
       const mapped=new Map<number,FeaturedGame>(data.games.map(game=>[game.appid,game] as [number,FeaturedGame]))
       setFeaturedGames(FALLBACK_FEATURED.map(fallback=>mapped.get(fallback.appid)??fallback))
       setFeaturedFetchedAt(data.fetchedAt)
-    }catch{
-      setFeaturedError("Steam teď nevrací aktuální ceny. Seznam her zůstává dostupný.")
+    }catch(error){
+      setFeaturedError(error instanceof Error?error.message:"Steam teď nevrací aktuální ceny. Seznam her zůstává dostupný.")
     }finally{setFeaturedLoading(false)}
-  },[featuredLive])
+  },[])
   useEffect(()=>{void refreshFeatured()},[refreshFeatured])
 
   async function submit(event:FormEvent<HTMLFormElement>){
@@ -56,7 +53,7 @@ function KeyPricePage(){
     if(term.length<2||term.length>60){setError("Zadejte 2 až 60 znaků názvu hry.");return}
     if(busy)return
     setBusy(true);setError(null);setResult(null);setSelected(null)
-    try{setResult(await search({term}))}
+    try{setResult(await localApiPost<SearchResult>("/api/steam/search",{term}))}
     catch(e){setError(e instanceof Error?e.message:"Steam momentálně neodpovídá.")}
     finally{setBusy(false)}
   }

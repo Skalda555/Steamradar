@@ -1,7 +1,7 @@
 import {describe,expect,it} from "vitest"
 import {filterGames} from "./filtering"
 import {DEFAULT_FILTERS,DEFAULT_PROFILE} from "./preferences"
-import {fromStoreResult} from "../../convex/live_game_mapping"
+import {fromStoreResult} from "./live-game-mapping"
 
 const now=Date.UTC(2026,10,10,12,0)
 const fullPrice=fromStoreResult({

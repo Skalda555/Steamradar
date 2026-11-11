@@ -4,7 +4,8 @@ import { ExternalLink, Heart, Loader2, LogIn, LogOut, RefreshCw, ShieldCheck } f
 import {useCatalog} from "../lib/use-catalog"
 import { formatPrice } from "../lib/format"
 import { filterSteamWishlist, sortSteamWishlist, STEAM_WISHLIST_SORT_OPTIONS, type SteamWishlistSort } from "../lib/steam-wishlist-sort"
-import {getSteamToken,clearSteamToken,steamSiteUrl,steamLoginUrl} from "../lib/steam-session"
+import {getSteamToken,clearSteamToken,steamLoginUrl} from "../lib/steam-session"
+import {localApiJson} from "../lib/local-api"
 
 type SteamItem = {
   appid: number
@@ -31,17 +32,10 @@ export const Route = createFileRoute("/_app/steam-wishlist")({
   head: () => ({ meta: [{ title: "Steam wishlist | SteamRadar" }] }),
 })
 
-const STEAM_SITE_URL: string = steamSiteUrl((import.meta as any).env)
-
 async function getJson<T>(path: string): Promise<T> {
   const token = getSteamToken()
   if (!token) throw new Error("Steam účet není připojen.")
-  const response = await fetch(STEAM_SITE_URL + path, {
-    cache: "no-store", headers: { Authorization: "Bearer " + token },
-  })
-  const result = await response.json() as T & { error?: string }
-  if (!response.ok) throw new Error(result.error || "Požadavek se nepodařil")
-  return result
+  return localApiJson<T>(path, token)
 }
 
 function SteamWishlistPage() {
@@ -129,7 +123,7 @@ function SteamWishlistPage() {
                 </button>
               </>
             ) : (
-              <a href={steamLoginUrl(STEAM_SITE_URL,"wishlist",typeof window!=="undefined"?window.location.hostname:"")} data-testid="steam-login"
+              <a href={steamLoginUrl("wishlist")} data-testid="steam-login"
                 className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90">
                 <LogIn className="size-4" /> Přihlásit přes Steam
               </a>

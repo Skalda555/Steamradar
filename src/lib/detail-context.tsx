@@ -16,7 +16,7 @@ export function DetailProvider({ children }: { children: React.ReactNode }) {
   const enrich = useEnrichGame()
   const [appid, setAppid] = useState<number | null>(null)
   const [enriching, setEnriching] = useState(false)
-  // Selected game metadata loads directly from Steam, not Convex documents.
+  // Selected game metadata loads from Steam through the local API, not from SQLite.
   const game = useMemo(
     () => appid===null?null:(games.find(entry=>entry.appid===appid)??null),
     [appid,games],

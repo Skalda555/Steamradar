@@ -1,12 +1,10 @@
-import { useAction } from "convex/react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { api } from "../../convex/_generated/api"
 import type { Game, SyncStatus } from "./types"
 import { excludeDlc } from "./dlc"
 import { eligibleDeals } from "./quality"
-import { withLiveMetadata } from "../../convex/live_game_mapping"
-import { appendUniqueGames } from "./steam-deals-pagination"
 import { localApiUrl, mapCatalogRows, mapCatalogStatus, type CatalogApiStatus } from "./local-catalog"
+import { fromStoreResult, withLiveMetadata } from "./live-game-mapping"
+import { localApiPost } from "./local-api"
 
 type LiveMode = "idle" | "search" | "deals"
 type CatalogPayload = { items: Parameters<typeof mapCatalogRows>[0]; total: number; catalog: CatalogApiStatus }
@@ -37,12 +35,10 @@ const CATALOG_URL = "/api/catalog?limit=50000&page=1&sort=discount"
 const REFRESH_POLL_MS = 3000
 
 /** The whole discounted catalog is held in browser memory after one compressed API snapshot.
- * Only catalog data comes from SQLite; user state stays in localStorage and optional GG.deals
- * and Steam detail actions remain on Convex until their later migration phase.
+ * The browser loads the SQLite snapshot and calls the local API for on-demand Steam details.
+ * User state stays in localStorage; GG.deals prices are requested only by an explicit user action.
  */
 export function CatalogProvider({ children }: { children: ReactNode }) {
-  const detailLive = useAction(api.live_store.detail)
-  const wishlistLive = useAction(api.live_store.wishlist)
   const [watchlistGames, setWatchlistGames] = useState<Game[]>([])
   const [watchlistLoading, setWatchlistLoading] = useState(false)
   const [games, setGames] = useState<Game[]>([])
@@ -180,22 +176,43 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const enrichGame = useCallback(async (appid: number) => {
-    const result = await detailLive({ appid })
-    const apply = (list: Game[]) => list.map(game =>
-      game.appid === appid ? withLiveMetadata(game, result.details, result.spy, result.fetchedAt) : game)
-    setGames(apply)
-    setWatchlistGames(apply)
-  }, [detailLive])
+    try {
+      const result = await localApiPost<{ details: Parameters<typeof withLiveMetadata>[1]; spy: Parameters<typeof withLiveMetadata>[2]; fetchedAt: number }>(
+        "/api/steam/detail", { appid },
+      )
+      const apply = (list: Game[]) => list.map(game =>
+        game.appid === appid ? withLiveMetadata(game, result.details, result.spy, result.fetchedAt) : game)
+      setGames(apply)
+      setWatchlistGames(apply)
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : "Detaily ze Steamu nelze načíst.")
+    }
+  }, [])
 
   const refreshWatchlist = useCallback(async (items: { appid: number; name: string }[]) => {
     if (watchlistLoading) return 0
     setWatchlistLoading(true)
     try {
-      const result = await wishlistLive({ items: items.slice(0, 20) })
-      setWatchlistGames(result.games)
-      return result.games.length
+      const result = await localApiPost<{ items: { appid: number; name: string; details: Parameters<typeof withLiveMetadata>[1] }[]; fetchedAt: number }>(
+        "/api/steam/wishlist-prices", { items: items.slice(0, 20) },
+      )
+      const games = result.items.map(item => {
+        const base = fromStoreResult({
+          appid: item.appid,
+          name: item.name,
+          steamUrl: `https://store.steampowered.com/app/${item.appid}/`,
+          image: item.details?.headerImage ?? null,
+          priceInitial: item.details?.priceInitial ?? null,
+          priceFinal: item.details?.priceFinal ?? null,
+          currency: item.details?.currency ?? null,
+          discountPercent: item.details?.discountPercent ?? 0,
+        }, result.fetchedAt)
+        return withLiveMetadata(base, item.details, null, result.fetchedAt)
+      })
+      setWatchlistGames(games)
+      return games.length
     } finally { setWatchlistLoading(false) }
-  }, [wishlistLive, watchlistLoading])
+  }, [watchlistLoading])
 
   const value = useMemo<CatalogContextValue>(() => ({
     baseGames,

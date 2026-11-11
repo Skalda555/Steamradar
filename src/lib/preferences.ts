@@ -5,7 +5,7 @@ export type GenreOption = {
   label: string
 }
 
-/** Genre filter options. Keys match the normalized keys stored in Convex. */
+/** Genre filter options. Keys match the normalized Steam catalog metadata. */
 export const GENRE_OPTIONS: GenreOption[] = [
   { key: "rpg", label: "RPG" },
   { key: "tactical_rpg", label: "Taktické RPG" },

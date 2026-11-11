@@ -24,7 +24,7 @@ async function waitForIdle(baseUrl) {
   throw new Error("Import did not finish")
 }
 
-async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0 } = {}) {
+async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0, ggDealsLookup } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "steamradar-api-"))
   const token = "test-import-token"
   let fail = failAtOffset
@@ -39,7 +39,7 @@ async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit,
     },
     async fetchTagDictionary() { return [{ tagid: 1, english_name: "Strategy" }] },
   }
-  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 } })
+  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 }, ggDealsLookup })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const address = server.address()
@@ -109,6 +109,26 @@ test("catalog is fresh until 24 hours after its last complete import", async (t)
 
   assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000 - 1).stale, false)
   assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000).stale, true)
+})
+
+test("GG.deals endpoint calls the provider only on POST and never caches prices", async (t) => {
+  const calls = []
+  const api = await withApi(t, { ggDealsLookup: async (appid, options) => {
+    calls.push({ appid, options })
+    return { appid, region: "eu", checkedAt: Date.now(), price: null, source: "GG.deals" }
+  } })
+  const get = await fetch(`${api.baseUrl}/api/ggdeals/lookup`)
+  assert.equal(get.status, 404)
+  assert.equal(calls.length, 0)
+
+  const response = await fetch(`${api.baseUrl}/api/ggdeals/lookup`, {
+    method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000" }, body: JSON.stringify({ appid: 100 }),
+  })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("cache-control"), "no-store")
+  assert.equal(response.headers.get("access-control-allow-origin"), "http://localhost:3000")
+  assert.deepEqual(calls.map(call => call.appid), [100])
+  assert.equal((await fetch(`${api.baseUrl}/api/import/status`).then(result => result.json())).products, 0)
 })
 
 test("failed full import preserves the last complete catalog and marks it stale", async (t) => {

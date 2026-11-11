@@ -1,4 +1,4 @@
-/** Client and Convex share the same bounded Steam page size.
+/** Client-side pagination helpers for Steam listing batches.
  * Counts reflect Steam sale listings, not necessarily unique base games.
  */
 export const DEALS_PAGE_SIZE=100

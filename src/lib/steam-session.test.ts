@@ -1,5 +1,5 @@
 import {beforeEach,afterEach,describe,expect,it} from "vitest"
-import {getSteamToken,clearSteamToken,STEAM_SESSION_KEY,steamSiteUrl,steamLoginUrl} from "./steam-session"
+import {getSteamToken,clearSteamToken,STEAM_SESSION_KEY,steamLoginUrl} from "./steam-session"
 describe("Steam OpenID session shared by Radar and Wishlist",()=>{
  const original=window.location.href
  beforeEach(()=>{clearSteamToken();window.history.replaceState({},"","/osobni-radar")})
@@ -19,15 +19,13 @@ describe("Steam OpenID session shared by Radar and Wishlist",()=>{
    clearSteamToken()
    expect(getSteamToken()).toBeNull()
  })
- it("selects live client only on exact published hostname",()=>{
-   const site="https://example.convex.site"
-   expect(new URL(steamLoginUrl(site,"radar","yuj96dzjg3wszk91v8a0ekxx.macaly.app")).searchParams.get("client")).toBe("live")
-   expect(new URL(steamLoginUrl(site,"radar","yuj96dzjg3wszk91v8a0ekxx.macaly.dev")).searchParams.get("client")).toBeNull()
-   expect(new URL(steamLoginUrl(site,"wishlist","yuj96dzjg3wszk91v8a0ekxx.macaly.app")).searchParams.get("next")).toBeNull()
-   expect(new URL(steamLoginUrl(site,"radar","evil.example")).searchParams.get("client")).toBeNull()
- })
- it("resolves only configured Convex site base URL",()=>{
-   expect(steamSiteUrl({VITE_CONVEX_SITE_URL:"https://example.convex.site"})).toBe("https://example.convex.site")
-   expect(steamSiteUrl({VITE_CONVEX_URL:"https://example.convex.cloud"})).toBe("https://example.convex.site")
+ it("starts the local Steam OpenID flow with a fixed return destination",()=>{
+   const radar=new URL(steamLoginUrl("radar"),window.location.origin)
+   expect(radar.pathname).toBe("/steam/login")
+   expect(radar.searchParams.get("next")).toBe("radar")
+   const wishlist=new URL(steamLoginUrl("wishlist"),window.location.origin)
+   expect(wishlist.pathname).toBe("/steam/login")
+   expect(wishlist.searchParams.get("next")).toBe("wishlist")
+   expect(steamLoginUrl("radar")).not.toContain("convex")
  })
 })

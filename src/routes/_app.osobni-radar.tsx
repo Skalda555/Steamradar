@@ -5,11 +5,11 @@ import {useCatalog} from "../lib/use-catalog"
 import {useUserData} from "../lib/user-store"
 import {isHiddenGem,isRadarMatch,radarFreshMatches} from "../lib/personal-radar"
 import {scoreGame} from "../lib/match"
-import {getSteamToken,clearSteamToken,steamSiteUrl,steamLoginUrl} from "../lib/steam-session"
+import {getSteamToken,clearSteamToken,steamLoginUrl} from "../lib/steam-session"
+import {localApiJson} from "../lib/local-api"
 
 export const Route=createFileRoute("/_app/osobni-radar")({component:PersonalRadarPage,
   head:()=>({meta:[{title:"Osobní radar, skryté klenoty a Steam knihovna | SteamRadar"}]})})
-const SITE=steamSiteUrl((import.meta as any).env)
 function PersonalRadarPage(){
   const {games,gamesLoading}=useCatalog()
   const {state,updateRadar,toggleDisliked,setOwnedGames,clearOwnedGames}=useUserData()
@@ -24,12 +24,7 @@ function PersonalRadarPage(){
     // OpenID has returned to this route: consume and erase the session fragment.
     const token=getSteamToken()
     if(!token){setAuthLoading(false);return()=>{active=false}}
-    void fetch(SITE+"/steam/me",{
-      headers:{Authorization:"Bearer "+token},cache:"no-store",
-    }).then(async response=>{
-      if(!response.ok)throw new Error("Relace Steam vypršela. Přihlaste se znovu.")
-      return response.json() as Promise<{steamId:string}>
-    }).then(data=>{
+    void localApiJson<{steamId:string}>("/steam/me",token).then(data=>{
       if(active){setSteamId(data.steamId);setLibraryMessage("")}
     }).catch(()=>{
       if(active){clearSteamToken();setSteamId(null);setLibraryMessage("Relace Steam vypršela. Přihlaste se znovu.")}
@@ -57,9 +52,8 @@ function PersonalRadarPage(){
     if(!token){setLibraryMessage("Nejprve se přihlaste přes Steam přímo zde v Osobním radaru.");return}
     setLibraryLoading(true);setLibraryMessage("")
     try{
-      const response=await fetch(SITE+"/steam/owned",{headers:{Authorization:"Bearer "+token},cache:"no-store"})
-      const data=await response.json() as {games?:{appid:number;playtimeMinutes:number}[];error?:string;limited?:boolean}
-      if(!response.ok||!Array.isArray(data.games))throw new Error(data.error||"Steam knihovna není dostupná")
+      const data=await localApiJson<{games?:{appid:number;playtimeMinutes:number}[];limited?:boolean}>("/steam/owned",token)
+      if(!Array.isArray(data.games))throw new Error("Steam knihovna není dostupná")
       setOwnedGames(data.games)
       setLibraryMessage("Načteno "+data.games.length+" her z vašeho přihlášeného Steam účtu."+ (data.limited?" Zobrazen je omezený výběr.":""))
     }catch(e){setLibraryMessage(e instanceof Error?e.message:"Nepodařilo se načíst Steam knihovnu.")}
@@ -127,7 +121,7 @@ function PersonalRadarPage(){
           :steamId?<span data-testid="radar-steam-connected" className="rounded border border-positive/40 px-3 py-2 text-xs text-positive">
             Steam připojen · {steamId}
           </span>
-          :<a data-testid="radar-steam-login" href={steamLoginUrl(SITE,"radar",typeof window!=="undefined"?window.location.hostname:"")}
+          :<a data-testid="radar-steam-login" href={steamLoginUrl("radar")}
             className="rounded border border-border px-3 py-2 text-xs hover:text-primary">
             Přihlásit přes Steam
           </a>}

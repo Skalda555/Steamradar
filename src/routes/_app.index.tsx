@@ -38,7 +38,7 @@ function DiscoverPage() {
   const [showFilters, setShowFilters] = useState(false);
   const [showAllResults, setShowAllResults] = useState(false);
   const searchTerm = state.filters.search.trim();
-  // Search results come directly from Steam when submitted, never from Convex tables.
+  // Catalog results come from the local SQLite snapshot, not from browser-side scraping.
   const searchedGames = games;
 
   const ignoredIds = useMemo(()=>[...state.dislikedAppids,...state.ownedGames.map(g=>g.appid)], [state.dislikedAppids,state.ownedGames]);

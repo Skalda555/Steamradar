@@ -1,16 +1,7 @@
-import {useAction} from "convex/react"
 import {useEffect,useRef,useState} from "react"
 import {ExternalLink,Loader2,Tag} from "lucide-react"
-import {api} from "../../convex/_generated/api"
-import type {GGDealsPrice} from "../../convex/ggdeals_parse"
-
-type LookupResult={
-  appid:number
-  region:"eu"
-  checkedAt:number
-  price:GGDealsPrice|null
-  source:"GG.deals"
-}
+import {localApiPost} from "../lib/local-api"
+import type {GGDealsLookupResult,GGDealsPrice} from "../lib/ggdeals"
 function money(value:number|null,currency:string):string{
   if(value===null)return "Nedostupná"
   try{return new Intl.NumberFormat("cs-CZ",{style:"currency",currency}).format(value/100)}
@@ -24,8 +15,7 @@ export function GGDealsPricePanel({
   steamPriceCents?:number|null
   steamCurrency?:string|null
 }){
-  const lookup=useAction(api.ggdeals.lookup)
-  const [result,setResult]=useState<LookupResult|null>(null)
+  const [result,setResult]=useState<GGDealsLookupResult|null>(null)
   const [loading,setLoading]=useState(false)
   const [error,setError]=useState<string|null>(null)
   const requested=useRef<number|null>(null)
@@ -44,10 +34,9 @@ export function GGDealsPricePanel({
   async function load(){
     if(loading)return
     setError(null);setLoading(true)
-    try{setResult(await lookup({appid}))}
-    catch{
-      // Convex may prepend internal request details to action errors; do not display them or any secrets.
-      setError("Ceny GG.deals zatím nelze načíst. Potvrďte e-mail v GG.deals a zkuste to znovu; pokud chyba trvá, server může blokovat spojení s API.")
+    try{setResult(await localApiPost<GGDealsLookupResult>("/api/ggdeals/lookup",{appid}))}
+    catch(error){
+      setError(error instanceof Error?error.message:"Ceny GG.deals zatím nelze načíst. Zkuste požadavek později.")
     }
     finally{setLoading(false)}
   }
