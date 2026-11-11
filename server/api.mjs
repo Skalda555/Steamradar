@@ -17,6 +17,9 @@ export function createApiServer(options = {}) {
   const requestGapMs = Math.max(1000, Math.min(10_000, Number.isFinite(configuredGapMs) ? configuredGapMs : 1000))
   const autoRefresh = options.autoRefresh ?? true
   const logger = options.logger ?? console
+  const configuredOrigins = options.corsOrigins ?? process.env.STEAMRADAR_CORS_ORIGINS ?? "http://localhost:3000,http://127.0.0.1:3000"
+  const corsOrigins = new Set((Array.isArray(configuredOrigins) ? configuredOrigins : configuredOrigins.split(","))
+    .map((origin) => String(origin).trim()).filter(Boolean))
   const databasePromise = openCatalogDatabase(dbPath)
   let storePromise = databasePromise.then(createCatalogStore)
   let activeImport = null
@@ -43,6 +46,23 @@ export function createApiServer(options = {}) {
   })
 
   async function handleRequest(request, response) {
+    const origin = request.headers.origin
+    if (origin && corsOrigins.has(origin)) {
+      response.setHeader("Access-Control-Allow-Origin", origin)
+      response.setHeader("Vary", "Origin")
+    }
+    if (request.method === "OPTIONS") {
+      if (!origin || !corsOrigins.has(origin)) {
+        sendJson(response, 403, { error: "Origin is not allowed." }, request)
+        return
+      }
+      response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+      response.setHeader("Access-Control-Allow-Headers", "content-type, x-import-token")
+      response.setHeader("Access-Control-Max-Age", "600")
+      response.writeHead(204)
+      response.end()
+      return
+    }
     const ip = request.socket.remoteAddress ?? "unknown"
     if (!takeRateLimit(windows, ip, rateLimit, Date.now())) {
       response.setHeader("Retry-After", String(Math.ceil(rateLimit.windowMs / 1000)))
@@ -91,7 +111,7 @@ export function createApiServer(options = {}) {
         }
         const all = store.queryCatalog({ where, params, orderBy: sortExpression("name"), limit: 100_000, offset: 0 }).rows
         const scored = all.map((game) => ({ game, score: scoreMatch(game, profile) }))
-          .filter((entry) => entry.score >= filters.minMatch)
+          .filter((entry) => entry.score !== null && entry.score >= filters.minMatch)
           .sort((a, b) => b.score - a.score || b.game.discount_percent - a.game.discount_percent)
         const page = scored.slice((filters.page - 1) * filters.limit, filters.page * filters.limit)
         sendJson(response, 200, { items: page.map((entry) => ({ ...entry.game, matchScore: entry.score })),
@@ -271,7 +291,9 @@ function parseFilters(search) {
   if (!new Set(["all", "game", "dlc", "package", "bundle", "software", "demo", "mod", "video", "guide", "music", "hardware", "unknown"]).has(type)) throw new Error("Neplatný typ položky.")
   return {
     page: integer("page", 1, 1, 1_000_000),
-    limit: integer("limit", 30, 1, 100),
+    // The UI reads one consistent cache snapshot to apply its existing local
+    // filters and Match Score across the whole catalog in a single request.
+    limit: integer("limit", 30, 1, MAX_STEAM_ITEMS),
     type,
     q: normalizeSearch(search.get("q") ?? "").slice(0, 100),
     minDiscount: integer("minDiscount", 0, 0, 100),
@@ -414,7 +436,7 @@ function sendJson(response, status, value, request = null) {
   const body = Buffer.from(JSON.stringify(value))
   const etag = `W/"${createHash("sha256").update(body).digest("hex")}"`
   if (request?.headers["if-none-match"] === etag) {
-    response.writeHead(304, { etag, "cache-control": "private, max-age=0, must-revalidate" })
+    response.writeHead(304, { etag, vary: "Origin, Accept-Encoding", "cache-control": "private, max-age=0, must-revalidate" })
     response.end()
     return
   }
@@ -423,7 +445,7 @@ function sendJson(response, status, value, request = null) {
     "cache-control": request ? "private, max-age=0, must-revalidate" : "no-store",
     "x-content-type-options": "nosniff",
     etag,
-    vary: "accept-encoding",
+    vary: "Origin, Accept-Encoding",
   }
   if (request?.headers["accept-encoding"]?.includes("gzip")) {
     headers["content-encoding"] = "gzip"

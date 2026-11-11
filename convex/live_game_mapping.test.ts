@@ -48,6 +48,7 @@ describe("no-database live Steam games",()=>{
     expect(updated.tagSource).toBeUndefined()
     expect(updated.tags).toContain("CRPG")
     expect(updated.enrichedSource).toBe("steam-appdetails+steamspy")
-    expect(scoreGame(updated,DEFAULT_PROFILE).score).toBeGreaterThan(scoreGame(base,DEFAULT_PROFILE).score)
+    expect(scoreGame(base,DEFAULT_PROFILE).score).toBeNull()
+    expect(scoreGame(updated,DEFAULT_PROFILE).score).toBeGreaterThan(0)
   })
 })

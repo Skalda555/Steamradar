@@ -14,7 +14,12 @@ type Props = {
   onToggleWatch: () => void
 }
 
-export function MatchPill({ score }: { score: number }) {
+export function MatchPill({ score }: { score: number | null }) {
+  if (score === null) {
+    return <span className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground" title="Chybí žánry a Steam tagy; skóre se nezobrazuje">
+      Shoda <span className="numeric">neověřena</span>
+    </span>
+  }
   const tone =
     score >= 80
       ? "border-positive/40 bg-positive/10 text-positive"

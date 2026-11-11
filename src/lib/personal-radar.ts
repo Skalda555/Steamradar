@@ -6,19 +6,21 @@ export type RadarPreferences={enabled:boolean;minMatch:number;minReviewPercent:n
 export const DEFAULT_RADAR:RadarPreferences={enabled:false,minMatch:80,minReviewPercent:80,minDiscount:50,lastCheckedAt:0}
 
 export function isHiddenGem(game:Game,profile:Profile):boolean {
+  const score=scoreGame(game,profile)
   return !isDlc(game) && game.discountPercent>0
     && game.reviewCount!==null && game.reviewCount>=25 && game.reviewCount<1000
     && game.reviewPercent!==null && game.reviewPercent>=85
     && game.tagSource==="steam-store-browse" && game.tags.length>=5
-    && scoreGame(game,profile).score>=70
-    && scoreGame(game,profile).confidence!=="Nízká"
+    && score.score!==null && score.score>=70
+    && score.confidence!=="Nízká"
 }
 export function isRadarMatch(game:Game,profile:Profile,radar:RadarPreferences):boolean {
+  const score=scoreGame(game,profile)
   return !isDlc(game) && game.discountPercent>=radar.minDiscount
     && game.reviewPercent!==null && game.reviewPercent>=radar.minReviewPercent
     && game.tagSource==="steam-store-browse" && game.tags.length>=5
-    && scoreGame(game,profile).score>=radar.minMatch
-    && scoreGame(game,profile).confidence!=="Nízká"
+    && score.score!==null && score.score>=radar.minMatch
+    && score.confidence!=="Nízká"
 }
 /** A matched offer is 'new' only if first observed discounted after the user opted in.
  * Legacy firstSeenAt is NOT sale start and is insufficient for an alert.

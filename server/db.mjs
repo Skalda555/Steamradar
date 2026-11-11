@@ -200,6 +200,13 @@ export function createCatalogStore(db) {
       SUM(product_type='hardware') AS hardware,
       SUM(product_type IN ('package','bundle')) AS packages,
       SUM(product_type='unknown') AS unknown FROM catalog`).get()
+    const coverage = db.prepare(`SELECT COUNT(*) AS games,
+      SUM(json_array_length(tags)>0) AS taggedGames,
+      SUM(json_array_length(genres)>0) AS genreGames,
+      SUM(json_array_length(tags)>0 OR json_array_length(genres)>0) AS matchMetadataGames,
+      SUM(review_percent IS NOT NULL) AS reviewedGames,
+      SUM(metacritic_score IS NOT NULL) AS metacriticGames
+      FROM catalog WHERE product_type='game'`).get()
     const expired = !lastSuccessAt || now - lastSuccessAt >= ttlMs
     return {
       state: readMeta("state", "empty"),
@@ -215,6 +222,7 @@ export function createCatalogStore(db) {
       pages: stats.pages ?? 0,
       apiRequests: Number(readMeta("apiRequests", 0)),
       durationMs: Number(readMeta("durationMs", 0)),
+      coverage: Object.fromEntries(Object.entries(coverage).map(([key, value]) => [key, Number(value ?? 0)])),
       ...counts,
     }
   }

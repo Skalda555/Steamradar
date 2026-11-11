@@ -188,10 +188,10 @@ export function GameDetailDialog({
                 <span
                   className={cn(
                     "numeric rounded px-1.5 py-0.5 text-sm font-bold",
-                    match && match.score >= 70 ? "bg-positive/15 text-positive" : "bg-primary/15 text-primary",
+                    match?.score !== null && match?.score !== undefined && match.score >= 70 ? "bg-positive/15 text-positive" : "bg-primary/15 text-primary",
                   )}
                 >
-                  {match?.score ?? 0}/100
+                  {match?.score === null ? "—" : match?.score ?? 0}{match?.score === null ? "" : "/100"}
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground">
@@ -199,7 +199,7 @@ export function GameDetailDialog({
               </p>
               <p className="mt-2 text-xs leading-relaxed text-foreground/85">{match?.summary}</p>
 
-              {match ? (
+              {match?.score !== null && match ? (
                 <div className="mt-3 space-y-1.5">
                   {(
                     [

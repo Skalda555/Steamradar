@@ -56,7 +56,7 @@ function DiscoverPage() {
   const searching = gamesLoading;
 
   const topMatches = useMemo(
-    () => [...scored].sort((a, b) => b.match.score - a.match.score),
+    () => [...scored].sort((a, b) => (b.match.score ?? -1) - (a.match.score ?? -1)),
     [scored],
   );
   const biggestDiscounts = useMemo(
@@ -72,7 +72,7 @@ function DiscoverPage() {
         .filter(
           (item) => isHiddenGem(item.game,state.profile),
         )
-        .sort((a, b) => b.match.score - a.match.score),
+        .sort((a, b) => (b.match.score ?? -1) - (a.match.score ?? -1)),
     [scored,state.profile],
   );
   const newDeals = useMemo(
@@ -86,9 +86,9 @@ function DiscoverPage() {
           (item) =>
             item.game.discountPercent >= 50 &&
             (item.game.reviewPercent ?? 0) >= 80 &&
-            item.match.score >= 55,
+            item.match.score !== null && item.match.score >= 55,
         )
-        .sort((a, b) => b.match.score - a.match.score),
+        .sort((a, b) => (b.match.score ?? -1) - (a.match.score ?? -1)),
     [scored],
   );
 
@@ -102,8 +102,8 @@ function DiscoverPage() {
           Slevy na Steamu, které sedí vašemu stylu hraní
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-          Vyhledejte hru přímo na Steamu nebo si načtěte aktuální nabídky pro Česko.
-          Výsledky a Match Score se počítají pouze v prohlížeči, bez ukládání her do databáze.
+          Prohledávejte celý lokální katalog slev pro Česko. Filtry, řazení i Match Score
+          pracují nad všemi položkami v SQLite; katalog se obnovuje při požadavku po 24 hodinách.
           Detailní informace doplníme při otevření konkrétní hry.
         </p>
         <div className="mt-4 flex flex-wrap gap-2 text-[11px]">
@@ -127,7 +127,7 @@ function DiscoverPage() {
         <button data-testid="live-search-submit" type="submit" disabled={syncing||searchTerm.length<2} className="h-10 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">{syncing?"Načítám…":"Vyhledat hru"}</button>
         <button data-testid="live-deals-submit" type="button" onClick={()=>void syncNow()} disabled={syncing} className="h-10 rounded-md border border-primary/50 px-4 text-sm font-medium text-primary disabled:opacity-50">Aktuální slevy</button>
         {syncError?<p role="alert" className="w-full text-sm text-destructive">{syncError}</p>:null}
-        <p className="w-full text-xs text-muted-foreground">{mode==="idle"?"Vyhledávání se spustí až po kliknutí. Žádné hry se trvale neukládají.":mode==="deals"?`Načteno ${games.length} her${steamTotalCount!==null?` z přibližně ${steamTotalCount.toLocaleString("cs-CZ")} zlevněných položek ve Steamu`:""}. Další hry načtete tlačítkem dole. Výsledky zmizí po obnovení stránky.`:`Nalezeno ${games.length} her ze Steamu. Výsledky zmizí po obnovení stránky.`}</p>
+        <p className="w-full text-xs text-muted-foreground">{mode==="idle"?"Vyhledávání načte lokální SQLite katalog.":mode==="deals"?`Načten celý katalog: ${games.length.toLocaleString("cs-CZ")} her${steamTotalCount!==null?` z přibližně ${steamTotalCount.toLocaleString("cs-CZ")} Steam položek`:""}.`:`Nalezeno ${games.length.toLocaleString("cs-CZ")} her v lokálním katalogu.`}</p>
       </form>
 
       <StatsRow items={filtered} status={status} loading={gamesLoading || searching} steamTotalCount={mode==="deals"?steamTotalCount:null} />

@@ -45,12 +45,12 @@ function NewDealsPage() {
         </p>
         <h1 className="mt-1 font-display text-2xl font-bold">Aktuální slevy na Steamu</h1>
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">
-          Zobrazujeme pouze aktuálně zlevněné hry z posledního ručního dotazu.
+          Zobrazujeme aktuálně zlevněné hry z úplného SQLite katalogu.
           Bez ukládání historie nemůžeme určit, kdy sleva začala.
         </p>
         <p className="mt-2 text-[11px] text-muted-foreground">
-          {fetchedAt?`Načteno ze Steamu: ${new Date(fetchedAt).toLocaleString("cs-CZ")}`:"Zatím nejsou načtené žádné nabídky."}
-          <button type="button" disabled={syncing} onClick={()=>void syncNow()} className="ml-3 text-primary underline disabled:opacity-50">Načíst aktuální slevy</button>
+          {fetchedAt?`Katalog ověřen: ${new Date(fetchedAt).toLocaleString("cs-CZ")}`:"Katalog zatím nebyl načten."}
+          <button type="button" disabled={syncing} onClick={()=>void syncNow()} className="ml-3 text-primary underline disabled:opacity-50">Načíst katalog</button>
         </p>
       </header>
 
@@ -79,8 +79,8 @@ function NewDealsPage() {
             items={items}
             loading={gamesLoading}
             fullWidth={!showSidebar}
-            emptyTitle="Nejsou načtené žádné aktuální slevy"
-            emptyMessage="Klikněte na Načíst aktuální slevy. Výsledky se uloží jen do paměti prohlížeče."
+            emptyTitle="Katalog zatím nebyl načten"
+            emptyMessage="Klikněte na Načíst katalog. Katalog se naplní nebo načte z 24hodinové SQLite cache."
           />
           <DealsPagination />
         </div>

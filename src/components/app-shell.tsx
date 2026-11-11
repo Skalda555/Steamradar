@@ -18,7 +18,7 @@ import {
 } from "lucide-react"
 import { UserDataProvider, useUserData } from "../lib/user-store"
 import { useCatalog } from "../lib/use-catalog"
-import { formatDateTime, formatRelative } from "../lib/format"
+import { formatDateTime, formatNumber, formatRelative } from "../lib/format"
 import { cn } from "../lib/utils"
 
 const NAV = [
@@ -42,7 +42,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
 function ShellInner({ children }: { children: React.ReactNode }) {
   const { state, setFilters } = useUserData()
-  const { games, status, syncNow, searchNow, syncing, syncError, mode, fetchedAt } = useCatalog()
+  const { games, status, syncNow, searchNow, syncing, syncError } = useCatalog()
   const newRadarCount=useMemo(()=>radarFreshMatches(games,state.profile,state.radar,
     state.ownedGames.map(g=>g.appid),state.dislikedAppids).length,
     [games,state.profile,state.radar,state.ownedGames,state.dislikedAppids])
@@ -51,8 +51,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
   const syncState = status?.state
   const syncDisabled=status?.syncEnabled===false
-  const lastSuccess = syncState?.lastSuccessAt ?? null
-  const failed = syncState?.status === "failed"
+  const lastSuccess = status?.lastSuccessAt ?? syncState?.lastSuccessAt ?? null
+  const failed = syncState?.status === "failed" || Boolean(status?.stale && !status.active && status?.state?.lastError)
   const partial = syncState?.status === "partial"
 
   return (
@@ -114,17 +114,19 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                   <div className="flex items-center gap-1.5 font-medium">
                     {syncDisabled
                       ? "Live Search · bez ukládání"
-                      : syncing
-                      ? "Synchronizace běží"
-                      : failed
-                        ? "Synchronizace selhala"
-                        : partial
-                          ? "Částečná synchronizace"
-                          : "Steam data dostupná"}
+                      : status?.active
+                        ? "Obnova katalogu běží"
+                        : status?.stale
+                          ? failed ? "Obnova selhala · stará cache" : "Zastaralý katalog"
+                          : partial
+                            ? "Částečná synchronizace"
+                            : status?.lastSuccessAt
+                              ? "Lokální katalog · SQLite"
+                              : "Katalog čeká na první hledání"}
                   </div>
                   <div className="flex items-center gap-1 text-muted-foreground">
                     <Clock className="size-3" />
-                    {fetchedAt ? formatRelative(fetchedAt) : "vyhledávání na požádání"}
+                    {lastSuccess ? `aktualizováno ${formatRelative(lastSuccess)}` : "vyhledávání načte SQLite katalog"}
                   </div>
                 </div>
               </div>
@@ -133,7 +135,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => void syncNow()}
                 disabled={syncing}
-                title="Načíst aktuální slevy ze Steamu bez ukládání do databáze"
+                title="Načíst lokální katalog; prošlá cache se obnoví ze Steamu"
                 data-testid="sync-button"
                 className="inline-flex h-9 items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 text-sm font-medium text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
               >
@@ -142,7 +144,7 @@ function ShellInner({ children }: { children: React.ReactNode }) {
                 ) : (
                   <RefreshCw className="size-4" />
                 )}
-                <span className="hidden sm:inline">{syncing?"Načítám":"Aktuální slevy"}</span>
+                <span className="hidden sm:inline">{syncing?"Načítám":"Katalog"}</span>
               </button>
             </div>
           </div>
@@ -175,12 +177,23 @@ function ShellInner({ children }: { children: React.ReactNode }) {
             <div className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <span>
-                {syncError} Zkuste vyhledávání zopakovat. Žádná data se neukládají do databáze.
+                {syncError} Zkontrolujte dostupnost lokálního API; poslední kompletní katalog zůstává zachovaný.
               </span>
             </div>
           ) : null}
         </div>
       </header>
+
+      {status?.active || status?.stale ? (
+        <div data-testid="catalog-global-status" data-stale={status.stale ? "true" : "false"}
+          className="mx-auto flex w-full max-w-[1500px] flex-wrap items-center gap-2 px-4 pt-3 text-[11px] lg:px-6">
+          {status?.active ? <>
+            <Loader2 className="size-3.5 animate-spin text-primary" />
+            <span>Obnova katalogu: {formatNumber(status.active.steamItems ?? 0)} / {formatNumber(status.active.totalAvailable ?? status.totalAvailable ?? 0)} položek, strana {status.active.pages ?? 0}.</span>
+          </> : null}
+          {status?.stale ? <span className="text-warning">Zobrazená cache je zastaralá{status?.state?.lastError ? `; obnova selhala: ${status.state.lastError}` : "."}</span> : null}
+        </div>
+      ) : null}
 
       <main className="mx-auto max-w-[1500px] px-4 py-6 lg:px-6">{children}</main>
 
@@ -205,6 +218,8 @@ function StatusDot({ status }: { status: string }) {
       ? "bg-positive"
       : status === "running"
         ? "bg-primary"
+      : status === "stale"
+        ? "bg-warning"
         : status === "partial"
           ? "bg-warning"
           : status === "failed"

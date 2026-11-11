@@ -18,7 +18,7 @@ export function StatsRow({
     items.length === 0
       ? 0
       : Math.round(items.reduce((sum, item) => sum + item.game.discountPercent, 0) / items.length)
-  const highMatch = items.filter((item) => item.match.score >= 70).length
+  const highMatch = items.filter((item) => item.match.score !== null && item.match.score >= 70).length
   const currentDeals = items.filter((item) => item.game.discountPercent > 0).length
 
   const cards = [
@@ -26,7 +26,7 @@ export function StatsRow({
       label: "Hry v aktuálním výběru",
       value: loading ? "…" : formatNumber(items.length),
       icon: Tag,
-      hint: "jen načtené a vyfiltrované hry",
+      hint: "výsledky filtru z celého katalogu",
     },
     {
       label: "Průměrná sleva",
@@ -38,13 +38,13 @@ export function StatsRow({
       label: "Hry s vysokou shodou",
       value: loading ? "…" : formatNumber(highMatch),
       icon: Sparkles,
-      hint: "shoda 70+ jen z dostupných metadat",
+      hint: "70+; hry bez žánrů a tagů se nehodnotí",
     },
     {
       label: "Hry ve slevě",
       value: loading ? "…" : formatNumber(currentDeals),
       icon: Flame,
-      hint: "pouze z načtených stránek, bez historie",
+      hint: "celý lokální katalog, bez historie cen",
     },
   ]
 
@@ -72,10 +72,9 @@ export function StatsRow({
 
       <p className="text-[11px] leading-relaxed text-muted-foreground" data-testid="coverage-note">
         <span className="font-medium text-foreground/80">Aktuální výsledky:</span>{" "}
-        {formatNumber(current)} her v paměti prohlížeče, detailnější metadata u {formatNumber(enriched)} her.
+        {formatNumber(current)} her v lokálním katalogu, žánry nebo Steam tagy u {formatNumber(status?.coverage?.matchMetadataGames ?? enriched)} her.
         {steamTotalCount!==null?` Steam aktuálně uvádí přibližně ${formatNumber(steamTotalCount)} zlevněných položek včetně DLC a balíčků.`:""}
-        {" "}Statistiky výše se vztahují jen k načteným a vyfiltrovaným hrám, ne k celému Steamu.
-        Výsledky neukládáme do databáze a aktualizují se pouze na požádání.
+        {" "}Statistiky výše vycházejí z celého katalogu odpovídajícího filtrům.
       </p>
     </div>
   )

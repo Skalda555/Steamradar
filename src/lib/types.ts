@@ -68,6 +68,24 @@ export type SyncStatus = {
   metacriticChecked?: number
   eligibleGames?: number
   maxGames: number
+  stale?: boolean
+  lastSuccessAt?: number | null
+  lastAttemptAt?: number | null
+  products?: number
+  steamItems?: number
+  totalAvailable?: number | null
+  pages?: number
+  apiRequests?: number
+  durationMs?: number
+  active?: { pages?: number; steamItems?: number; totalAvailable?: number | null; startedAt?: number } | null
+  coverage?: {
+    games: number
+    taggedGames: number
+    genreGames: number
+    matchMetadataGames: number
+    reviewedGames: number
+    metacriticGames: number
+  }
 }
 
 export type SortKey =

@@ -1,5 +1,4 @@
-// Kept aligned with src/lib/preferences.ts and src/lib/match.ts until the UI
-// switches from Convex to this local API in a later phase.
+// Kept aligned with src/lib/preferences.ts and src/lib/match.ts.
 const genres = {
   tactical_rpg: { tags: ["Tactical RPG"], genres: ["tactical_rpg"] },
   turn_based_tactics: { tags: ["Turn-Based Tactics", "Turn-Based Combat"], genres: ["turn_based_tactics"] },
@@ -44,6 +43,7 @@ const moderateNegatives = {
 }
 
 export function scoreGame(game, profile) {
+  if (!game.tags?.length && !game.genres?.length) return null
   const gameTags = new Set((game.tags ?? []).map((tag) => tag.toLowerCase()))
   const gameGenres = new Set(game.genres ?? [])
   const matches = (option) => option.tags.some((tag) => gameTags.has(tag.toLowerCase()))

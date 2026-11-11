@@ -28,26 +28,26 @@ it("Match Score V2 ranks verified CRPG tactics above action roguelike",()=>{
   "Roguelike","Singleplayer","Bullet Hell","Action Roguelike","Local Co-Op",
   "Bullet Heaven","Multiplayer","Survival","Arena Shooter"
  ],["action","casual","rpg"])
- expect(scoreGame(pathfinder,DEFAULT_PROFILE).score)
-  .toBeGreaterThan(scoreGame(brotato,DEFAULT_PROFILE).score)
+ expect(scoreGame(pathfinder,DEFAULT_PROFILE).score!)
+  .toBeGreaterThan(scoreGame(brotato,DEFAULT_PROFILE).score!)
 })
 it("soulslike prominence strongly penalizes TUNIC relative to its neutral variant",()=>{
  const tunic=withTags(["Exploration","Puzzle","Souls-like","Metroidvania",
   "Cute","Action-Adventure","Isometric","Difficult","RPG"],["action","adventure","rpg"])
  const without=withTags(["Exploration","Puzzle","Adventure","Metroidvania",
   "Cute","Action-Adventure","Isometric","Atmospheric","RPG"],["action","adventure","rpg"])
- expect(scoreGame(tunic,DEFAULT_PROFILE).score).toBeLessThan(
-  scoreGame(without,DEFAULT_PROFILE).score-12)
+ expect(scoreGame(tunic,DEFAULT_PROFILE).score!).toBeLessThan(
+  scoreGame(without,DEFAULT_PROFILE).score!-12)
 })
 it("prominent visual novels rank below supported tactical RPGs",()=>{
  const visualNovel = withTags(["Visual Novel","Choices Matter","Psychological Horror","Story Rich",
    "Choose Your Own Adventure","Romance","Hand-drawn"],["adventure","rpg"])
  const crpg = withTags(["RPG","CRPG","Turn-Based Combat","Choices Matter"],["rpg","crpg"])
- expect(scoreGame(visualNovel,DEFAULT_PROFILE).score).toBeLessThan(
-   scoreGame(crpg,DEFAULT_PROFILE).score)
+ expect(scoreGame(visualNovel,DEFAULT_PROFILE).score!).toBeLessThan(
+   scoreGame(crpg,DEFAULT_PROFILE).score!)
 })
 it("uncalibrated absolute tag weights do not change score when rank is identical",()=>{
  const game=withTags(["RPG","CRPG","Turn-Based Combat"],["rpg","crpg"])
  expect(scoreGame({...game,steamTagWeights:game.steamTagWeights!.map(t=>({...t,weight:(t.weight??0)*10}))},DEFAULT_PROFILE).score)
-  .toBe(scoreGame(game,DEFAULT_PROFILE).score)
+  .toBe(scoreGame(game,DEFAULT_PROFILE).score!)
 })

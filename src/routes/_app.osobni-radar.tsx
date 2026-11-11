@@ -40,7 +40,7 @@ function PersonalRadarPage(){
   const owned=new Set(state.ownedGames.map(g=>g.appid))
   const excluded=new Set([...state.dislikedAppids,...(hideOwned?state.ownedGames.map(g=>g.appid):[])])
   const gems=useMemo(()=>games.filter(g=>!excluded.has(g.appid)&&isHiddenGem(g,state.profile))
-    .sort((a,b)=>scoreGame(b,state.profile).score-scoreGame(a,state.profile).score),[games,state.profile,state.dislikedAppids,state.ownedGames,hideOwned])
+    .sort((a,b)=>(scoreGame(b,state.profile).score??-1)-(scoreGame(a,state.profile).score??-1)),[games,state.profile,state.dislikedAppids,state.ownedGames,hideOwned])
   const matched=useMemo(()=>games.filter(g=>!excluded.has(g.appid)&&isRadarMatch(g,state.profile,state.radar))
     .sort((a,b)=>(b.discountFirstObservedAt??0)-(a.discountFirstObservedAt??0)),[games,state.profile,state.radar,state.dislikedAppids,state.ownedGames,hideOwned])
   const unseen=useMemo(()=>radarFreshMatches(games,state.profile,state.radar,state.ownedGames.map(g=>g.appid),state.dislikedAppids),
@@ -100,7 +100,7 @@ function PersonalRadarPage(){
           <button type="button" className="text-xs text-primary hover:underline" onClick={()=>updateRadar({lastCheckedAt:Date.now()})}>Označit jako přečtené</button>
         </div>
         {unseen.slice(0,12).map(g=><a className="flex justify-between gap-2 text-xs hover:text-primary" key={g.appid}
-          href={g.steamUrl} target="_blank" rel="noopener noreferrer"><span>{g.name}</span><span>−{g.discountPercent} % · Shoda {scoreGame(g,state.profile).score}</span></a>)}
+          href={g.steamUrl} target="_blank" rel="noopener noreferrer"><span>{g.name}</span><span>−{g.discountPercent} % · Shoda {scoreGame(g,state.profile).score??"neověřena"}</span></a>)}
       </div>:null}
     </section>
 
@@ -110,7 +110,7 @@ function PersonalRadarPage(){
       {gems.length?<div className="grid gap-2 sm:grid-cols-2">
         {gems.slice(0,12).map(g=><div className="flex justify-between items-start gap-2 rounded border border-border/70 p-2 text-xs" key={g.appid}>
           <div><a href={g.steamUrl} target="_blank" rel="noopener noreferrer" className="font-medium hover:text-primary">{g.name} <ExternalLink className="inline size-3"/></a>
-            <p className="mt-1 text-muted-foreground">{g.reviewPercent} % · {g.reviewCount} recenzí · Shoda {scoreGame(g,state.profile).score}</p></div>
+            <p className="mt-1 text-muted-foreground">{g.reviewPercent} % · {g.reviewCount} recenzí · Shoda {scoreGame(g,state.profile).score??"neověřena"}</p></div>
           <button type="button" onClick={()=>toggleDisliked(g.appid)} className="shrink-0 text-muted-foreground hover:text-primary" aria-label={"Skrýt "+g.name} title="Tohle mi nedoporučuj"><EyeOff className="size-4"/></button>
         </div>)}
       </div>:<p className="text-xs text-muted-foreground">{gamesLoading?"Načítání…":"Zatím žádná hra nesplňuje všechny podmínky. Je potřeba ověřit více tagů a recenzí."}</p>}

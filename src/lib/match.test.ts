@@ -59,24 +59,26 @@ describe("scoreGame", () => {
       tags: ["Action", "Shooter", "PvP", "Multiplayer"],
       genres: ["action"],
     })
-    const tacticalScore = scoreGame(tactical, DEFAULT_PROFILE).score
-    const actionScore = scoreGame(action, DEFAULT_PROFILE).score
+    const tacticalScore = scoreGame(tactical, DEFAULT_PROFILE).score!
+    const actionScore = scoreGame(action, DEFAULT_PROFILE).score!
     expect(tacticalScore).toBeGreaterThan(actionScore)
   })
 
   it("penalizes strong negative preferences", () => {
     const base = makeGame({ tags: ["Tactical RPG", "Turn-Based Combat"] })
     const soulslike = makeGame({ tags: ["Tactical RPG", "Turn-Based Combat", "Souls-like"] })
-    expect(scoreGame(soulslike, DEFAULT_PROFILE).score).toBeLessThan(
-      scoreGame(base, DEFAULT_PROFILE).score,
+    expect(scoreGame(soulslike, DEFAULT_PROFILE).score!).toBeLessThan(
+      scoreGame(base, DEFAULT_PROFILE).score!,
     )
   })
 
   it("marks missing metadata as low confidence instead of a negative", () => {
     const bare = makeGame({ tags: [], genres: [], reviewPercent: null, shortDescription: null })
     const result = scoreGame(bare, DEFAULT_PROFILE)
+    expect(result.score).toBeNull()
     expect(result.confidence).toBe("Nízká")
     expect(result.summary).toContain("Nelze spolehlivě určit")
+    expect(filterGames([bare], { ...DEFAULT_FILTERS, minMatch: 1 }, DEFAULT_PROFILE, [])).toHaveLength(0)
   })
 })
 

@@ -1,5 +1,5 @@
 import { Bookmark, RotateCcw, Save, Trash2 } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {useCatalog} from "../lib/use-catalog"
 import {
   EXCLUSION_OPTIONS,
@@ -70,9 +70,16 @@ export function FilterPanel({ compact = false, onReset }: { compact?: boolean; o
   const { state, setFilters, resetFilters, savePreset, applyPreset, deletePreset } = useUserData()
   const filters = state.filters
   const {status:catalogStatus}=useCatalog()
+  const metacriticUnavailable = catalogStatus?.metacriticGames === 0
   const [presetName, setPresetName] = useState("")
 
   const update = (patch: Partial<Filters>) => setFilters((current) => ({ ...current, ...patch }))
+
+  useEffect(() => {
+    if (metacriticUnavailable && filters.minMetacritic > 0) {
+      setFilters(current => current.minMetacritic > 0 ? { ...current, minMetacritic: 0 } : current)
+    }
+  }, [filters.minMetacritic, metacriticUnavailable, setFilters])
   const toggleArray = (key: "genres" | "excludedGenres" | "exclusions" | "platforms", value: string) => {
     setFilters((current) => {
       const list = current[key]
@@ -138,19 +145,24 @@ export function FilterPanel({ compact = false, onReset }: { compact?: boolean; o
             className="h-1.5 w-full accent-[hsl(var(--primary))]"
           />
         </Field>
-        <Field label={`Minimální Metacritic: ${filters.minMetacritic || "vypnuto"}`}>
+        <Field label={`Minimální Metacritic: ${metacriticUnavailable ? "nedostupný" : filters.minMetacritic || "vypnuto"}`}>
           <input
             type="range"
             min={0}
             max={100}
             step={5}
             value={filters.minMetacritic ?? 0}
+            disabled={metacriticUnavailable}
             onChange={(event) => update({ minMetacritic: Number(event.target.value) })}
             aria-label="Minimální Metacritic"
             data-testid="metacritic-slider"
             className="h-1.5 w-full accent-[hsl(var(--primary))]"
           />
-          <span className="block text-[10px] text-muted-foreground">Při zapnutí se zobrazí pouze hry s dostupným skóre kritiků. Neověřené hry se neberou jako špatně hodnocené – zatím nemají data.</span>
+          <span className="block text-[10px] text-muted-foreground">
+            {metacriticUnavailable
+              ? "Metacritic skóre nyní nejsou dostupná. Filtr je vypnutý a neovlivňuje výsledky."
+              : "Při zapnutí se zobrazí pouze hry s dostupným skóre kritiků. Neověřené hry se neberou jako špatně hodnocené – zatím nemají data."}
+          </span>
           <span data-testid="metacritic-coverage" className="block text-[10px] text-primary">
             Metacritic dostupný u {catalogStatus?.metacriticGames ?? "…"} z {catalogStatus?.eligibleGames ?? "…"} zlevněných položek katalogu (bez známých DLC a softwaru).
           </span>

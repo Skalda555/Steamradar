@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { createApiServer } from "./api.mjs"
+import { createCatalogStore, openCatalogDatabase } from "./db.mjs"
 
 const sampleGames = [
   { appid: 100, name: "Alpha Tactics", headerImage: null, steamUrl: "https://store.steampowered.com/app/100/", currency: "EUR", priceInitial: 2000, priceFinal: 1000, discountPercent: 50, reviewPercent: 90, reviewCount: 500, releaseYear: 2024, platforms: ["win"], genres: ["strategy"], tags: ["Turn-Based Tactics"], appType: "game", isFree: false, categories: [] },
@@ -74,6 +75,17 @@ test("full import publishes a deduplicated catalog and the API filters before pa
   assert.equal(result.items[0].appid, 102)
 })
 
+test("API can return the full catalog snapshot in one paged request", async (t) => {
+  const api = await withApi(t)
+  await importFull(api.baseUrl, api.token)
+  const result = await fetch(`${api.baseUrl}/api/catalog?limit=50000&page=1`).then((response) => response.json())
+  assert.equal(result.total, 3)
+  assert.equal(result.items.length, 3)
+  const status = await fetch(`${api.baseUrl}/api/import/status`).then((response) => response.json())
+  assert.equal(status.coverage.games, 2)
+  assert.equal(status.coverage.matchMetadataGames, 2)
+})
+
 test("sample import never replaces the published catalog", async (t) => {
   const api = await withApi(t)
   await importFull(api.baseUrl, api.token)
@@ -83,6 +95,20 @@ test("sample import never replaces the published catalog", async (t) => {
   assert.equal(state.state, "sample-complete")
   const result = await fetch(`${api.baseUrl}/api/catalog?type=game&limit=10`).then((response) => response.json())
   assert.deepEqual(result.items.map((game) => game.appid), [102, 100])
+})
+
+test("catalog is fresh until 24 hours after its last complete import", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "steamradar-cache-"))
+  const store = createCatalogStore(await openCatalogDatabase(join(directory, "catalog.sqlite")))
+  t.after(async () => {
+    store.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  const completedAt = 1_800_000_000_000
+  store.publish({ completedAt, stats: { games: 1 }, requests: 2, durationMs: 10 })
+
+  assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000 - 1).stale, false)
+  assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000).stale, true)
 })
 
 test("failed full import preserves the last complete catalog and marks it stale", async (t) => {
@@ -126,6 +152,19 @@ test("wishlist filtering is applied to the whole catalog before pagination", asy
   assert.equal(result.total, 2)
   assert.equal(result.items.length, 1)
   assert.ok([100, 102].includes(result.items[0].appid))
+})
+
+test("browser API CORS allows the configured local UI origin and rejects others", async (t) => {
+  const api = await withApi(t)
+  const allowed = await fetch(`${api.baseUrl}/api/import/status`, { headers: { origin: "http://localhost:3000" } })
+  assert.equal(allowed.headers.get("access-control-allow-origin"), "http://localhost:3000")
+  const preflight = await fetch(`${api.baseUrl}/api/catalog`, {
+    method: "OPTIONS",
+    headers: { origin: "http://127.0.0.1:3000", "access-control-request-method": "GET" },
+  })
+  assert.equal(preflight.status, 204)
+  const rejected = await fetch(`${api.baseUrl}/api/import/status`, { headers: { origin: "https://untrusted.example" } })
+  assert.equal(rejected.headers.get("access-control-allow-origin"), null)
 })
 
 test("simultaneous imports are rejected and API calls are rate limited", async (t) => {

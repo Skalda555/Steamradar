@@ -235,11 +235,11 @@ function SettingsPage() {
         </div>
 
         <div className="space-y-2 rounded-lg border border-border/80 bg-panel p-4">
-          <h2 className="font-display text-sm font-semibold">Live Search bez databáze her</h2>
+          <h2 className="font-display text-sm font-semibold">Lokální SQLite katalog</h2>
           <p className="text-xs text-muted-foreground">
-            Automatické skeny jsou vypnuté. Hry se načítají pouze na požádání ze Steamu
-            a výsledky zůstávají v paměti otevřeného prohlížeče, ne v databázi.
-            V aktuálním dotazu je {formatNumber(status?.storedGames ?? 0)} her.
+            Automatické plánované skeny jsou vypnuté. Při prvním hledání se katalog načte
+            ze Steamu; platná cache se znovu použije 24 hodin. V databázi je
+            {" "}{formatNumber(status?.storedGames ?? 0)} zlevněných her.
             Profil, filtry a vlastní seznam přání se ukládají pouze lokálně ve vašem prohlížeči.
           </p>
           {gamesLoading ? (

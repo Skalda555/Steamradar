@@ -100,7 +100,7 @@ export function filterGames(
     if (filters.onlyNew && (game.discountFirstObservedAt ?? game.firstSeenAt) < newThreshold) continue
 
     const match = scoreGame(game, profile)
-    if (match.score < filters.minMatch) continue
+    if (match.score === null ? filters.minMatch > 0 : match.score < filters.minMatch) continue
     scored.push({ game, match })
   }
 
@@ -118,7 +118,7 @@ export function filterGames(
         return (b.game.discountFirstObservedAt ?? b.game.firstSeenAt) - (a.game.discountFirstObservedAt ?? a.game.firstSeenAt)
       case "match":
       default:
-        return b.match.score - a.match.score || b.game.discountPercent - a.game.discountPercent
+        return (b.match.score ?? -1) - (a.match.score ?? -1) || b.game.discountPercent - a.game.discountPercent
     }
   })
 

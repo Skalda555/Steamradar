@@ -11,7 +11,7 @@ import type { Game, Profile } from "./types"
 export type Confidence = "Vysoká" | "Střední" | "Nízká"
 
 export type MatchResult = {
-  score: number
+  score: number | null
   confidence: Confidence
   summary: string
   positives: string[]
@@ -113,6 +113,7 @@ function rankedTagScore(game: Game, profile: Profile): { bonus: number; penalty:
 }
 
 export function scoreGame(game: Game, profile: Profile): MatchResult {
+  const hasMatchMetadata = game.tags.length > 0 || game.genres.length > 0
   const positives: string[] = []
   const drawbacks: string[] = []
   const unknown: string[] = []
@@ -154,6 +155,7 @@ export function scoreGame(game: Game, profile: Profile): MatchResult {
   /* Review quality (20 %) */
   const review = reviewQuality(game)
   if (!review.available) unknown.push("hodnocení Steamu")
+  if (!hasMatchMetadata) unknown.push("žánry a Steam tagy")
 
   /* Personal preferences (15 %) with penalties for strong negatives */
   let penalty = 0
@@ -187,7 +189,7 @@ export function scoreGame(game: Game, profile: Profile): MatchResult {
   const calibratedGenre = Math.min(WEIGHTS.genre, genreScore + evidence.bonus)
   const total =
     calibratedGenre + gameplayScore + review.points + preferenceScore + priceScore - extraPenalty - evidence.penalty
-  const score = Math.max(0, Math.min(100, Math.round(total)))
+  const score = hasMatchMetadata ? Math.max(0, Math.min(100, Math.round(total))) : null
 
   /* Confidence from how much metadata actually exists */
   let metadataSignals = 0
@@ -196,13 +198,15 @@ export function scoreGame(game: Game, profile: Profile): MatchResult {
   if (game.genres.length > 0) metadataSignals += 1
   if (game.reviewPercent !== null) metadataSignals += 1
   if (game.shortDescription || game.descriptionAvailable) metadataSignals += 1
-  const confidence: Confidence =
-    metadataSignals >= 4 ? "Vysoká" : metadataSignals >= 2 ? "Střední" : "Nízká"
+  const confidence: Confidence = !hasMatchMetadata
+    ? "Nízká"
+    : metadataSignals >= 4 ? "Vysoká" : metadataSignals >= 2 ? "Střední" : "Nízká"
 
   /* Explanation, evidence only */
   const uniquePositives = [...new Set(positives)].slice(0, 4)
-  const band =
-    score >= 80
+  const band = score === null
+    ? "Shoda neověřena"
+    : score >= 80
       ? "Výborná shoda"
       : score >= 65
         ? "Dobrá shoda"
@@ -223,7 +227,9 @@ export function scoreGame(game: Game, profile: Profile): MatchResult {
       }`,
     )
   }
-  let summary = `${parts.join("; ")}.`
+  let summary = score === null
+    ? "Match Score není k dispozici: chybí žánry a Steam tagy."
+    : `${parts.join("; ")}.`
   if (drawbacks.length > 0) {
     summary += ` Možná nevýhoda: ${[...new Set(drawbacks)].join(", ")}.`
   }
