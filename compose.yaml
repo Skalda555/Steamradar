@@ -1,22 +1,46 @@
 services:
-  steamradar-api:
+  steamradar:
     build: .
-    container_name: steamradar-api
+    image: steamradar:local
+    container_name: steamradar
+    init: true
     restart: unless-stopped
+    stop_grace_period: 15s
     ports:
-      - "3001:3001"
+      # DSM Reverse Proxy connects locally; this port is not exposed on the LAN.
+      - "127.0.0.1:${STEAMRADAR_HTTP_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
-      HOST: 0.0.0.0
-      PORT: 3001
       STEAMRADAR_DB_PATH: /data/catalog.sqlite
-      STEAMRADAR_IMPORT_TOKEN: ${STEAMRADAR_IMPORT_TOKEN:?Set STEAMRADAR_IMPORT_TOKEN in the environment}
       STEAM_REQUEST_GAP_MS: ${STEAM_REQUEST_GAP_MS:-1000}
-      GGDEALS_API_KEY: ${GGDEALS_API_KEY:-}
-      STEAMRADAR_PUBLIC_URL: ${STEAMRADAR_PUBLIC_URL:-http://localhost:3000}
-      STEAMRADAR_PUBLIC_API_URL: ${STEAMRADAR_PUBLIC_API_URL:-http://localhost:3001}
-      STEAMRADAR_CORS_ORIGINS: ${STEAMRADAR_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
-      STEAM_AUTH_SIGNING_SECRET: ${STEAM_AUTH_SIGNING_SECRET:-}
-      STEAM_WEB_API_KEY: ${STEAM_WEB_API_KEY:-}
+      STEAMRADAR_PUBLIC_URL: ${STEAMRADAR_PUBLIC_URL:?Set the HTTPS address used on your LAN}
+      STEAMRADAR_PUBLIC_API_URL: ${STEAMRADAR_PUBLIC_API_URL:?Set the HTTPS API address used on your LAN}
+      STEAMRADAR_CORS_ORIGINS: ${STEAMRADAR_CORS_ORIGINS:?Set exact trusted browser origins}
+      STEAMRADAR_IMPORT_TOKEN_FILE: /run/secrets/steamradar_import_token
+      STEAM_AUTH_SIGNING_SECRET_FILE: /run/secrets/steam_auth_signing_secret
+      GGDEALS_API_KEY_FILE: /run/secrets/ggdeals_api_key
+      STEAM_WEB_API_KEY_FILE: /run/secrets/steam_web_api_key
     volumes:
-      - ./data:/data
+      - ./data:/data:rw
+    secrets:
+      - steamradar_import_token
+      - steam_auth_signing_secret
+      - ggdeals_api_key
+      - steam_web_api_key
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+secrets:
+  steamradar_import_token:
+    file: ./secrets/steamradar_import_token
+  steam_auth_signing_secret:
+    file: ./secrets/steam_auth_signing_secret
+  ggdeals_api_key:
+    file: ./secrets/ggdeals_api_key
+  steam_web_api_key:
+    file: ./secrets/steam_web_api_key

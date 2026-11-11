@@ -1,13 +1,24 @@
+import { readFile } from "node:fs/promises"
+
 const kind = process.argv[2]
 if (kind !== "sample" && kind !== "full") {
   console.error("Usage: npm run catalog:sample | npm run catalog:import")
   process.exit(2)
 }
 
-const baseUrl = (process.env.STEAMRADAR_API_URL ?? "http://127.0.0.1:3001").replace(/\/$/, "")
-const token = process.env.STEAMRADAR_IMPORT_TOKEN
+const baseUrl = (process.env.STEAMRADAR_API_URL
+  ?? `http://127.0.0.1:${process.env.STEAMRADAR_INTERNAL_API_PORT ?? 3001}`).replace(/\/$/, "")
+let token = process.env.STEAMRADAR_IMPORT_TOKEN
+if (!token && process.env.STEAMRADAR_IMPORT_TOKEN_FILE) {
+  try { token = (await readFile(process.env.STEAMRADAR_IMPORT_TOKEN_FILE, "utf8")).replace(/\r?\n$/, "") }
+  catch { /* Report the same configuration error below without exposing a path. */ }
+}
 if (!token) {
   console.error("Set STEAMRADAR_IMPORT_TOKEN before starting the API and CLI.")
+  process.exit(2)
+}
+if (token.length < 32) {
+  console.error("STEAMRADAR_IMPORT_TOKEN must contain at least 32 characters.")
   process.exit(2)
 }
 

@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "api": "node server/main.mjs",
-    "catalog:sample": "node server/import-cli.mjs sample",
-    "catalog:import": "node server/import-cli.mjs full",
+    "api": "node --env-file-if-exists=.env server/main.mjs",
+    "catalog:sample": "node --env-file-if-exists=.env server/import-cli.mjs sample",
+    "catalog:import": "node --env-file-if-exists=.env server/import-cli.mjs full",
     "dev": "vite dev --port 3000",
     "build": "vite build",
     "preview": "vite preview",
@@ -68,5 +68,8 @@
     "vite": "^8.1.5",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.2"
+  },
+  "overrides": {
+    "postcss-selector-parser": "6.1.5"
   }
 }

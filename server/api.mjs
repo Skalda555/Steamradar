@@ -209,6 +209,10 @@ export function createApiServer(options = {}) {
       return
     }
     if (request.method === "POST" && (url.pathname === "/api/import/sample" || url.pathname === "/api/import/full")) {
+      if (importToken.length < 32) {
+        sendJson(response, 503, { error: "Importní endpoint vyžaduje serverový token dlouhý alespoň 32 znaků." })
+        return
+      }
       if (!authorized(request.headers["x-import-token"], importToken)) {
         sendJson(response, importToken ? 401 : 503, { error: importToken ? "Neplatný import token." : "Import vyžaduje nakonfigurovaný token." })
         return

@@ -24,9 +24,9 @@ async function waitForIdle(baseUrl) {
   throw new Error("Import did not finish")
 }
 
-async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0, ggDealsLookup } = {}) {
+async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0, ggDealsLookup,
+  importToken: token = "test-import-token-that-is-long-enough-for-production-validation" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "steamradar-api-"))
-  const token = "test-import-token"
   let fail = failAtOffset
   const steam = {
     async fetchSalePage(start, count) {
@@ -109,6 +109,42 @@ test("catalog is fresh until 24 hours after its last complete import", async (t)
 
   assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000 - 1).stale, false)
   assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000).stale, true)
+})
+
+test("published catalog survives an API restart against the same SQLite file", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "steamradar-restart-"))
+  const dbPath = join(directory, "catalog.sqlite")
+  const token = "restart-test-token-with-at-least-thirty-two-characters"
+  const steam = {
+    async fetchSalePage() { return { totalCount: 1, rows: [sampleGames[0]] } },
+    async fetchMetadata() { return [{ appid: 100, appType: "game", tags: ["Turn-Based Tactics"], steamTagWeights: [], reviewPercent: 90, reviewCount: 500 }] },
+    async fetchTagDictionary() { return [{ tagid: 1, english_name: "Strategy" }] },
+  }
+  let server
+  async function start() {
+    server = createApiServer({ dbPath, steam, importToken: token, autoRefresh: false, rateLimit: { limit: 100, windowMs: 1000 } })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    return `http://127.0.0.1:${server.address().port}`
+  }
+  async function stop() {
+    if (!server) return
+    const current = server
+    server = null
+    current.closeAllConnections()
+    await new Promise(resolve => current.close(resolve))
+  }
+  t.after(async () => { await stop(); await rm(directory, { recursive: true, force: true }) })
+
+  let baseUrl = await start()
+  await importFull(baseUrl, token)
+  await stop()
+
+  baseUrl = await start()
+  const restored = await fetch(`${baseUrl}/api/catalog?limit=10`).then(response => response.json())
+  assert.equal(restored.total, 1)
+  assert.equal(restored.items[0].appid, 100)
+  assert.equal(restored.catalog.stale, false)
 })
 
 test("GG.deals endpoint calls the provider only on POST and never caches prices", async (t) => {
@@ -198,4 +234,13 @@ test("simultaneous imports are rejected and API calls are rate limited", async (
   const limited = await withApi(t, { rateLimit: { limit: 1, windowMs: 1000 } })
   assert.equal((await fetch(`${limited.baseUrl}/health`)).status, 200)
   assert.equal((await fetch(`${limited.baseUrl}/health`)).status, 429)
+})
+
+test("import endpoints reject weak server tokens even when the caller knows the value", async (t) => {
+  const api = await withApi(t, { importToken: "weak-token" })
+  const response = await fetch(`${api.baseUrl}/api/import/full`, {
+    method: "POST", headers: { "x-import-token": "weak-token" },
+  })
+  assert.equal(response.status, 503)
+  assert.match((await response.json()).error, /alespoň 32 znaků/)
 })

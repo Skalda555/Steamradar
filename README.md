@@ -12,13 +12,13 @@
 
 ## Lokální spuštění
 
-1. Nainstalujte Node.js 24 nebo novější a spusťte `npm ci`.
-2. Zkopírujte `.env.example` do `.env` a nastavte serverová tajemství.
+1. Nainstalujte Node.js 24 a spusťte `npm ci`.
+2. Zkopírujte `.env.example` do `.env` a nastavte LAN HTTPS adresu. Pro Docker použijte secret soubory, ne proměnné s klíči.
 3. Terminál A: `npm run api`.
 4. Terminál B: nastavte `VITE_STEAMRADAR_API_URL=http://127.0.0.1:3001` a spusťte `npm run dev`.
 5. Otevřete `http://localhost:3000`.
 
-API ukládá do `data/catalog.sqlite` (nebo do cesty `STEAMRADAR_DB_PATH`). Přesná konfigurace Dockeru, HTTPS OpenID callbacku a GG.deals je v [Fázi 3](docs/local-catalog-phase3.md). Docker Compose připojuje stávající `./data` jako trvalý svazek; před startem nastavte `STEAMRADAR_IMPORT_TOKEN`.
+API ukládá do `data/catalog.sqlite` (nebo do cesty `STEAMRADAR_DB_PATH`). Synology Container Manager postup včetně HTTPS LAN proxy, secret souborů, prvního importu a kontroly obnovy je v [návodu pro Synology](docs/synology-container-manager.md). Historické nastavení API a GG.deals zůstává v [poznámkách Fáze 3](docs/local-catalog-phase3.md).
 
 ## Proměnné prostředí
 
