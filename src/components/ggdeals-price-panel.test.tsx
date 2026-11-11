@@ -17,7 +17,7 @@ describe("GG.deals panel", () => {
   })
 
   it("fetches when the user explicitly opens the compare dialog", async () => {
-    const fetchMock = vi.fn(async () => Response.json({ appid: 100, checkedAt: 1, region: "eu", price: null }))
+    const fetchMock = vi.fn(async (_url: string) => Response.json({ appid: 100, checkedAt: 1, region: "eu", price: null }))
     vi.stubGlobal("fetch", fetchMock)
     render(<GGDealsPricePanel appid={100} autoLoad/>)
 

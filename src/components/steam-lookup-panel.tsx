@@ -26,7 +26,7 @@ export function SteamLookupPanel({quotes}:{quotes:MarketplaceQuote[]}){
     }catch(error){
       setError(error instanceof Error?error.message:"Steam vyhledávání momentálně neodpovídá. Zkuste požadavek opakovat.")
     }finally{setBusy(false)}
-  },[lookup,term])
+  },[term])
 
   return <section className="rounded-xl border border-border bg-panel p-4" aria-label="Vyhledat libovolnou hru na Steamu">
     <div className="flex flex-wrap items-start justify-between gap-2">

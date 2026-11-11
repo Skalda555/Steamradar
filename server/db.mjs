@@ -6,7 +6,7 @@ import * as sqlite from "node:sqlite"
 const SqliteDatabase = sqlite.Database ?? sqlite.DatabaseSync
 const COLUMNS = `product_key, appid, package_id, product_type, name, name_folded,
   header_image, steam_url, currency, price_initial_cents, price_final_cents,
-  discount_percent, review_percent, review_count, metacritic_score, release_year,
+  discount_percent, review_percent, review_count, metacritic_score, metacritic_checked_at, release_year,
   platforms, genres, tags, steam_tag_weights, tag_source, categories, is_free, first_seen_at, last_verified_at`
 
 export async function openCatalogDatabase(path) {
@@ -33,6 +33,7 @@ export async function openCatalogDatabase(path) {
       review_percent INTEGER,
       review_count INTEGER,
       metacritic_score INTEGER,
+      metacritic_checked_at INTEGER,
       release_year INTEGER,
       platforms TEXT NOT NULL,
       genres TEXT NOT NULL,
@@ -48,7 +49,7 @@ export async function openCatalogDatabase(path) {
       product_key TEXT PRIMARY KEY, appid INTEGER, package_id INTEGER, product_type TEXT NOT NULL,
       name TEXT NOT NULL, name_folded TEXT NOT NULL, header_image TEXT, steam_url TEXT NOT NULL,
       currency TEXT, price_initial_cents INTEGER, price_final_cents INTEGER, discount_percent INTEGER NOT NULL,
-      review_percent INTEGER, review_count INTEGER, metacritic_score INTEGER, release_year INTEGER,
+      review_percent INTEGER, review_count INTEGER, metacritic_score INTEGER, metacritic_checked_at INTEGER, release_year INTEGER,
       platforms TEXT NOT NULL, genres TEXT NOT NULL, tags TEXT NOT NULL, steam_tag_weights TEXT NOT NULL,
       tag_source TEXT, categories TEXT NOT NULL, is_free INTEGER NOT NULL DEFAULT 0,
       first_seen_at INTEGER NOT NULL, last_verified_at INTEGER NOT NULL
@@ -67,6 +68,14 @@ export async function openCatalogDatabase(path) {
     CREATE INDEX IF NOT EXISTS catalog_appid ON catalog(appid);
     CREATE INDEX IF NOT EXISTS staging_type_discount ON catalog_staging(product_type, discount_percent DESC);
   `)
+  // Existing Synology databases predate the enrichment cache. Keep this additive
+  // so opening the current catalog does not require a rebuild or data reset.
+  for (const table of ["catalog", "catalog_staging"]) {
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all()
+    if (!columns.some((column) => column.name === "metacritic_checked_at")) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN metacritic_checked_at INTEGER`)
+    }
+  }
   return db
 }
 
@@ -74,7 +83,7 @@ export function createCatalogStore(db) {
   const insertStaging = db.prepare(`INSERT INTO catalog_staging (${COLUMNS}) VALUES (
     @product_key, @appid, @package_id, @product_type, @name, @name_folded,
     @header_image, @steam_url, @currency, @price_initial_cents, @price_final_cents,
-    @discount_percent, @review_percent, @review_count, @metacritic_score, @release_year,
+    @discount_percent, @review_percent, @review_count, @metacritic_score, @metacritic_checked_at, @release_year,
     @platforms, @genres, @tags, @steam_tag_weights, @tag_source, @categories, @is_free, @first_seen_at, @last_verified_at
   ) ON CONFLICT(product_key) DO UPDATE SET
     appid=excluded.appid, package_id=excluded.package_id, product_type=excluded.product_type,
@@ -83,6 +92,7 @@ export function createCatalogStore(db) {
     price_initial_cents=excluded.price_initial_cents, price_final_cents=excluded.price_final_cents,
     discount_percent=excluded.discount_percent, review_percent=excluded.review_percent,
     review_count=excluded.review_count, metacritic_score=excluded.metacritic_score,
+    metacritic_checked_at=excluded.metacritic_checked_at,
     release_year=excluded.release_year, platforms=excluded.platforms, genres=excluded.genres,
     tags=excluded.tags, steam_tag_weights=excluded.steam_tag_weights,
     tag_source=excluded.tag_source, categories=excluded.categories, is_free=excluded.is_free,
@@ -112,6 +122,7 @@ export function createCatalogStore(db) {
       review_percent: row.reviewPercent ?? null,
       review_count: row.reviewCount ?? null,
       metacritic_score: row.metacriticScore ?? null,
+      metacritic_checked_at: row.metacriticCheckedAt ?? null,
       release_year: row.releaseYear ?? null,
       platforms: JSON.stringify(row.platforms ?? []),
       genres: JSON.stringify(row.genres ?? []),
@@ -141,10 +152,14 @@ export function createCatalogStore(db) {
     try {
       db.exec(`UPDATE catalog_staging SET first_seen_at=(SELECT first_seen_at FROM catalog WHERE catalog.product_key=catalog_staging.product_key)
           WHERE EXISTS (SELECT 1 FROM catalog WHERE catalog.product_key=catalog_staging.product_key);
+        UPDATE catalog_staging SET
+          metacritic_score=COALESCE((SELECT metacritic_score FROM catalog WHERE catalog.product_key=catalog_staging.product_key), metacritic_score),
+          metacritic_checked_at=(SELECT metacritic_checked_at FROM catalog WHERE catalog.product_key=catalog_staging.product_key)
+          WHERE EXISTS (SELECT 1 FROM catalog WHERE catalog.product_key=catalog_staging.product_key);
         DELETE FROM catalog;
         INSERT INTO catalog (${COLUMNS}) SELECT s.product_key,s.appid,s.package_id,s.product_type,s.name,s.name_folded,
           s.header_image,s.steam_url,s.currency,s.price_initial_cents,s.price_final_cents,s.discount_percent,
-          s.review_percent,s.review_count,s.metacritic_score,s.release_year,s.platforms,s.genres,s.tags,
+          s.review_percent,s.review_count,s.metacritic_score,s.metacritic_checked_at,s.release_year,s.platforms,s.genres,s.tags,
           s.steam_tag_weights,s.tag_source,s.categories,s.is_free,s.first_seen_at,s.last_verified_at
           FROM catalog_staging s;
         DELETE FROM catalog_staging;`)
@@ -227,6 +242,23 @@ export function createCatalogStore(db) {
     }
   }
 
+  function metacriticCandidates(now = Date.now(), recheckAfterMs = 30 * 24 * 60 * 60 * 1000, limit = 24) {
+    return db.prepare(`SELECT appid FROM catalog
+      WHERE product_type='game' AND appid IS NOT NULL AND discount_percent > 0
+        AND COALESCE(review_count, 0) >= 1000
+        AND (metacritic_checked_at IS NULL OR metacritic_checked_at <= ?)
+      ORDER BY COALESCE(review_count, 0) DESC LIMIT ?`)
+      .all(now - recheckAfterMs, limit).map((row) => row.appid)
+  }
+
+  function storeMetacriticScore(appid, score, checkedAt) {
+    if (score !== null && (!Number.isInteger(score) || score < 0 || score > 100)) {
+      throw new Error("Invalid Metacritic score")
+    }
+    return db.prepare(`UPDATE catalog SET metacritic_score=?, metacritic_checked_at=?
+      WHERE appid=? AND product_type='game'`).run(score, checkedAt, appid).changes > 0
+  }
+
   function queryCatalog(options) {
     const { where, params, orderBy, limit, offset } = options
     const total = db.prepare(`SELECT COUNT(*) AS count FROM catalog WHERE ${where}`).get(...params).count
@@ -236,7 +268,7 @@ export function createCatalogStore(db) {
   }
 
   return {
-    insertPage, publish, failImport, status, queryCatalog,
+    insertPage, publish, failImport, status, queryCatalog, metacriticCandidates, storeMetacriticScore,
     clearStaging: () => db.exec("DELETE FROM catalog_staging"),
     acquireImportLock(token, now = Date.now(), leaseMs = 10 * 60 * 1000) {
       return acquireLock.run(token, now, now, now - leaseMs).changes === 1
@@ -249,6 +281,7 @@ export function createCatalogStore(db) {
         .all(limit).map((row) => ({ appid: row.appid, name: row.name, steamUrl: row.steam_url }))
     },
     close() { db.close() },
+    getMeta: readMeta,
     setMeta: (key, value) => setMeta.run(key, String(value)),
   }
 }
@@ -266,6 +299,7 @@ export function decodeRow(row) {
     reviewPercent: game.review_percent,
     reviewCount: game.review_count,
     metacriticScore: game.metacritic_score,
+    metacriticCheckedAt: game.metacritic_checked_at,
     releaseYear: game.release_year,
     platforms: JSON.parse(platforms),
     genres: JSON.parse(genres),

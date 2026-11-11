@@ -11,6 +11,8 @@ import { handleSteamAuth } from "./steam-auth.mjs"
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const STEAM_PAGE_SIZE = 100
 const MAX_STEAM_ITEMS = 50_000
+const METACRITIC_MAX_PER_BATCH = 24
+const METACRITIC_RECHECK_MS = 30 * 24 * 60 * 60 * 1000
 
 export function createApiServer(options = {}) {
   const dbPath = options.dbPath ?? process.env.STEAMRADAR_DB_PATH ?? "./data/catalog.sqlite"
@@ -28,6 +30,7 @@ export function createApiServer(options = {}) {
   let storePromise = databasePromise.then(createCatalogStore)
   let activeImport = null
   let activeStats = null
+  let activeMetacritic = null
   let shuttingDown = false
   const windows = new Map()
   const ggDealsWindows = new Map()
@@ -164,7 +167,8 @@ export function createApiServer(options = {}) {
       return
     }
     if (request.method === "GET" && url.pathname === "/api/import/status") {
-      sendJson(response, 200, { ...store.status(), running: Boolean(activeImport) || store.lockIsHeld(), active: activeStats })
+      sendJson(response, 200, { ...store.status(), running: Boolean(activeImport || activeMetacritic) || store.lockIsHeld(),
+        active: activeStats, metacriticRunning: Boolean(activeMetacritic), metacritic: activeMetacritic?.stats ?? null })
       return
     }
     if (request.method === "GET" && url.pathname === "/api/catalog") {
@@ -176,20 +180,22 @@ export function createApiServer(options = {}) {
       let status = store.status()
       if (autoRefresh && status.stale && !activeImport && !store.lockIsHeld() && !shuttingDown) startImport("full")
       status = store.status()
+      if (!status.stale && !activeImport && !store.lockIsHeld() && !shuttingDown) maybeStartMetacriticRefresh(store)
       const { where, params } = buildWhere(filters)
       let count
       try { count = store.queryCatalog({ where, params, orderBy: sortExpression(filters.sort), limit: 1, offset: 0 }).total }
       catch (error) { sendJson(response, 400, { error: safeMessage(error) }); return }
       if (count === 0 && !status.lastSuccessAt) {
         sendJson(response, 202, { items: [], total: 0, page: filters.page, limit: filters.limit,
-          catalog: { ...status, running: Boolean(activeImport) || store.lockIsHeld(), active: activeStats } })
+          catalog: { ...status, running: Boolean(activeImport || activeMetacritic) || store.lockIsHeld(), active: activeStats } })
         return
       }
       const result = store.queryCatalog({
         where, params, orderBy: sortExpression(filters.sort), limit: filters.limit,
         offset: (filters.page - 1) * filters.limit,
       })
-      const catalog = { ...status, running: Boolean(activeImport) || store.lockIsHeld(), active: activeStats }
+      const catalog = { ...status, running: Boolean(activeImport || activeMetacritic) || store.lockIsHeld(), active: activeStats,
+        metacriticRunning: Boolean(activeMetacritic), metacritic: activeMetacritic?.stats ?? null }
       if (filters.minMatch > 0 || filters.sort === "match") {
         const profile = parseProfile(url.searchParams.get("profile"))
         if (!profile) {
@@ -221,6 +227,10 @@ export function createApiServer(options = {}) {
         sendJson(response, 409, { error: "Import již probíhá.", active: activeStats })
         return
       }
+      if (activeMetacritic) {
+        sendJson(response, 409, { error: "Obohacení Metacritic právě probíhá." })
+        return
+      }
       if (store.lockIsHeld()) {
         sendJson(response, 409, { error: "Import již probíhá v jiné instanci API." })
         return
@@ -234,8 +244,48 @@ export function createApiServer(options = {}) {
     sendJson(response, 404, { error: "Not found" })
   }
 
+  function maybeStartMetacriticRefresh(store) {
+    if (options.metacriticAutoRefresh === false || activeMetacritic || shuttingDown) return
+    const now = Date.now()
+    const intervalMs = options.metacriticRefreshIntervalMs ?? 24 * 60 * 60 * 1000
+    const lastBatchAt = Number(store.getMeta("metacriticBatchAt") ?? 0)
+    if (now - lastBatchAt < intervalMs) return
+    const appids = store.metacriticCandidates(now, METACRITIC_RECHECK_MS, METACRITIC_MAX_PER_BATCH)
+    if (!appids.length) return
+    store.setMeta("metacriticBatchAt", now)
+    const stats = { attempted: appids.length, checked: 0, scored: 0, failed: 0, startedAt: now }
+    const job = runMetacriticRefresh(store, appids, stats)
+    activeMetacritic = { job, stats }
+    void job.finally(() => {
+      if (activeMetacritic?.job === job) activeMetacritic = null
+    }).catch(() => {})
+  }
+
+  async function runMetacriticRefresh(store, appids, stats) {
+    const startedAt = Date.now()
+    const gapMs = options.metacriticGapMs ?? 900
+    const fetchDetails = options.fetchSteamAppDetails
+      ?? ((appid) => fetchSteamAppDetails(appid, options.fetchImpl ?? fetch))
+    for (const appid of appids) {
+      try {
+        const details = await fetchDetails(appid)
+        if (details) {
+          const saved = store.storeMetacriticScore(appid, details.metacriticScore ?? null, Date.now())
+          if (saved) {
+            stats.checked += 1
+            if (details.metacriticScore !== null && details.metacriticScore !== undefined) stats.scored += 1
+          } else stats.failed += 1
+        } else stats.failed += 1
+      } catch { stats.failed += 1 }
+      if (gapMs > 0) await new Promise((resolve) => setTimeout(resolve, gapMs))
+    }
+    stats.durationMs = Date.now() - startedAt
+    logger.info?.(JSON.stringify({ event: "metacritic_refresh_complete", ...stats }))
+    return stats
+  }
+
   function startImport(kind) {
-    if (activeImport || shuttingDown) return activeImport
+    if (activeImport || activeMetacritic || shuttingDown) return activeImport
     activeStats = { pages: 0, steamItems: 0, totalAvailable: null, products: 0, games: 0,
       discountedItems: 0, nonDiscountedItems: 0, dlc: 0, packages: 0, bundles: 0,
       hardware: 0, unknown: 0, apiRequests: 0, startedAt: Date.now() }

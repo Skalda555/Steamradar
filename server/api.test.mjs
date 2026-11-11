@@ -25,6 +25,7 @@ async function waitForIdle(baseUrl) {
 }
 
 async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0, ggDealsLookup,
+  fetchSteamAppDetails, metacriticGapMs, metacriticEligibleAppid = null, metacriticAutoRefresh = false,
   importToken: token = "test-import-token-that-is-long-enough-for-production-validation" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "steamradar-api-"))
   let fail = failAtOffset
@@ -35,11 +36,11 @@ async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit,
       return { totalCount: saleRows.length, rows: saleRows.slice(start, start + count) }
     },
     async fetchMetadata(appids) {
-      return appids.map((appid) => ({ appid, appType: appid === 101 ? "dlc" : "game", tags: [], steamTagWeights: [], reviewPercent: null, reviewCount: null }))
+      return appids.map((appid) => ({ appid, appType: appid === 101 ? "dlc" : "game", tags: [], steamTagWeights: [], reviewPercent: null, reviewCount: appid === metacriticEligibleAppid ? 2000 : null }))
     },
     async fetchTagDictionary() { return [{ tagid: 1, english_name: "Strategy" }] },
   }
-  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 }, ggDealsLookup })
+  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 }, ggDealsLookup, fetchSteamAppDetails, metacriticGapMs, metacriticAutoRefresh })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const address = server.address()
@@ -86,6 +87,43 @@ test("API can return the full catalog snapshot in one paged request", async (t) 
   assert.equal(status.coverage.matchMetadataGames, 2)
 })
 
+test("catalog request enriches Metacritic from Steam appdetails and persists checked results", async (t) => {
+  const requests = []
+  const api = await withApi(t, {
+    fetchSteamAppDetails: async (appid) => {
+      requests.push(appid)
+      return { metacriticScore: appid === 100 ? 86 : null }
+    },
+    metacriticGapMs: 0,
+    metacriticEligibleAppid: 100,
+    metacriticAutoRefresh: true,
+  })
+  await importFull(api.baseUrl, api.token)
+
+  const pending = await fetch(`${api.baseUrl}/api/catalog?type=game&limit=10`)
+  assert.equal(pending.status, 200) // katalog zůstává dostupný i při obohacování
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const status = await fetch(`${api.baseUrl}/api/import/status`).then((response) => response.json())
+    if (!status.metacriticRunning) break
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  const result = await fetch(`${api.baseUrl}/api/catalog?type=game&minMetacritic=80&limit=10`).then((response) => response.json())
+  assert.deepEqual(result.items.map((game) => [game.appid, game.metacriticScore]), [[100, 86]])
+  assert.deepEqual(requests, [100])
+  const status = await fetch(`${api.baseUrl}/api/import/status`).then((response) => response.json())
+  assert.equal(status.coverage.metacriticGames, 1)
+
+  // Catalog refresh must carry the score and negative-result cache forward.
+  const refreshed = await fetch(`${api.baseUrl}/api/import/full`, { method: "POST", headers: { "x-import-token": api.token } })
+  assert.equal(refreshed.status, 202)
+  await waitForIdle(api.baseUrl)
+  const pendingRefresh = await fetch(`${api.baseUrl}/api/catalog?type=game&minMetacritic=80&limit=10`)
+  assert.equal(pendingRefresh.status, 200)
+  const afterRefresh = await fetch(`${api.baseUrl}/api/catalog?type=game&minMetacritic=80&limit=10`).then((response) => response.json())
+  assert.deepEqual(afterRefresh.items.map((game) => game.metacriticScore), [86])
+  assert.deepEqual(requests, [100])
+})
+
 test("sample import never replaces the published catalog", async (t) => {
   const api = await withApi(t)
   await importFull(api.baseUrl, api.token)
@@ -109,6 +147,25 @@ test("catalog is fresh until 24 hours after its last complete import", async (t)
 
   assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000 - 1).stale, false)
   assert.equal(store.status(completedAt + 24 * 60 * 60 * 1000).stale, true)
+})
+
+test("Metacritic candidates are popularity-ranked, batch-limited, and cache missing scores for 30 days", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "steamradar-metacritic-cache-"))
+  const store = createCatalogStore(await openCatalogDatabase(join(directory, "catalog.sqlite")))
+  t.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }) })
+  const now = Date.now()
+  store.insertPage(Array.from({ length: 30 }, (_, index) => ({
+    ...sampleGames[0], appid: 1000 + index, productKey: `app:${1000 + index}`,
+    productType: "game", discountPercent: 25, reviewCount: 5000 - index,
+  })))
+  store.publish({ completedAt: now, stats: { games: 30 }, requests: 0, durationMs: 0 })
+  const candidates = store.metacriticCandidates(now, 30 * 24 * 60 * 60 * 1000, 24)
+  assert.equal(candidates.length, 24)
+  assert.equal(candidates[0], 1000)
+
+  store.storeMetacriticScore(1000, null, now)
+  assert.equal(store.metacriticCandidates(now, 30 * 24 * 60 * 60 * 1000, 24).includes(1000), false)
+  assert.equal(store.metacriticCandidates(now + 31 * 24 * 60 * 60 * 1000, 30 * 24 * 60 * 60 * 1000, 24).includes(1000), true)
 })
 
 test("published catalog survives an API restart against the same SQLite file", async (t) => {
