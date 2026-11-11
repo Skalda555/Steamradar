@@ -1,0 +1,142 @@
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import { createApiServer } from "./api.mjs"
+
+const sampleGames = [
+  { appid: 100, name: "Alpha Tactics", headerImage: null, steamUrl: "https://store.steampowered.com/app/100/", currency: "EUR", priceInitial: 2000, priceFinal: 1000, discountPercent: 50, reviewPercent: 90, reviewCount: 500, releaseYear: 2024, platforms: ["win"], genres: ["strategy"], tags: ["Turn-Based Tactics"], appType: "game", isFree: false, categories: [] },
+  { appid: 101, name: "Beta DLC", headerImage: null, steamUrl: "https://store.steampowered.com/app/101/", currency: "EUR", priceInitial: 1000, priceFinal: 500, discountPercent: 50, reviewPercent: 80, reviewCount: 200, releaseYear: 2023, platforms: ["win"], genres: [], tags: [], appType: "dlc", isFree: false, categories: [] },
+  { appid: 102, name: "Gamma Strategy", headerImage: null, steamUrl: "https://store.steampowered.com/app/102/", currency: "EUR", priceInitial: 3000, priceFinal: 600, discountPercent: 80, reviewPercent: 95, reviewCount: 900, releaseYear: 2022, platforms: ["win", "linux"], genres: ["strategy"], tags: ["Strategy"], appType: "game", isFree: false, categories: [] },
+]
+const saleRows = [sampleGames[0], sampleGames[1], sampleGames[1], sampleGames[2]]
+
+async function waitForIdle(baseUrl) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const response = await fetch(`${baseUrl}/api/import/status`)
+    const status = await response.json()
+    if (!status.running) return status
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error("Import did not finish")
+}
+
+async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0 } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "steamradar-api-"))
+  const token = "test-import-token"
+  let fail = failAtOffset
+  const steam = {
+    async fetchSalePage(start, count) {
+      if (saleDelayMs) await new Promise((resolve) => setTimeout(resolve, saleDelayMs))
+      if (start === fail) throw new Error("upstream unavailable")
+      return { totalCount: saleRows.length, rows: saleRows.slice(start, start + count) }
+    },
+    async fetchMetadata(appids) {
+      return appids.map((appid) => ({ appid, appType: appid === 101 ? "dlc" : "game", tags: [], steamTagWeights: [], reviewPercent: null, reviewCount: null }))
+    },
+    async fetchTagDictionary() { return [{ tagid: 1, english_name: "Strategy" }] },
+  }
+  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 } })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  const baseUrl = `http://127.0.0.1:${address.port}`
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true })
+  })
+  return { baseUrl, token, setFailure(offset) { fail = offset } }
+}
+
+async function importFull(baseUrl, token) {
+  const response = await fetch(`${baseUrl}/api/import/full`, { method: "POST", headers: { "x-import-token": token } })
+  assert.equal(response.status, 202)
+  return waitForIdle(baseUrl)
+}
+
+test("full import publishes a deduplicated catalog and the API filters before paging", async (t) => {
+  const api = await withApi(t)
+  const status = await importFull(api.baseUrl, api.token)
+  assert.equal(status.state, "complete")
+  assert.equal(status.steamItems, 4)
+  assert.equal(status.stats.discountedItems, 4)
+  assert.equal(status.games, 2)
+
+  const response = await fetch(`${api.baseUrl}/api/catalog?type=game&minDiscount=50&genre=strategy&page=1&limit=1&sort=discount`)
+  assert.equal(response.status, 200)
+  const result = await response.json()
+  assert.equal(result.total, 2)
+  assert.equal(result.page, 1)
+  assert.equal(result.items.length, 1)
+  assert.equal(result.items[0].appid, 102)
+})
+
+test("sample import never replaces the published catalog", async (t) => {
+  const api = await withApi(t)
+  await importFull(api.baseUrl, api.token)
+  const sample = await fetch(`${api.baseUrl}/api/import/sample`, { method: "POST", headers: { "x-import-token": api.token } })
+  assert.equal(sample.status, 202)
+  const state = await waitForIdle(api.baseUrl)
+  assert.equal(state.state, "sample-complete")
+  const result = await fetch(`${api.baseUrl}/api/catalog?type=game&limit=10`).then((response) => response.json())
+  assert.deepEqual(result.items.map((game) => game.appid), [102, 100])
+})
+
+test("failed full import preserves the last complete catalog and marks it stale", async (t) => {
+  const api = await withApi(t)
+  await importFull(api.baseUrl, api.token)
+  api.setFailure(2)
+  const state = await importFull(api.baseUrl, api.token)
+  assert.equal(state.state, "stale")
+  assert.equal(state.stale, true)
+  const result = await fetch(`${api.baseUrl}/api/catalog?type=game&limit=10`).then((response) => response.json())
+  assert.deepEqual(result.items.map((game) => game.appid), [102, 100])
+})
+
+test("first catalog request starts a cache fill and returns 202 until ready", async (t) => {
+  const api = await withApi(t, { autoRefresh: true })
+  const initial = await fetch(`${api.baseUrl}/api/catalog`)
+  assert.equal(initial.status, 202)
+  const status = await waitForIdle(api.baseUrl)
+  assert.equal(status.state, "complete")
+  const catalog = await fetch(`${api.baseUrl}/api/catalog?limit=10`).then((response) => response.json())
+  assert.equal(catalog.total, 3)
+})
+
+test("Match Score can filter and globally order results before pagination", async (t) => {
+  const api = await withApi(t)
+  await importFull(api.baseUrl, api.token)
+  const profile = encodeURIComponent(JSON.stringify({ strongGenres: ["turn_based_tactics"] }))
+  const response = await fetch(`${api.baseUrl}/api/catalog?type=game&minMatch=40&sort=match&profile=${profile}&limit=1`)
+  const result = await response.json()
+  assert.equal(response.status, 200)
+  assert.equal(result.total, 2)
+  assert.equal(result.items.length, 1)
+  assert.equal(result.items[0].appid, 100)
+  assert.equal(result.items[0].matchScore, 55)
+})
+
+test("wishlist filtering is applied to the whole catalog before pagination", async (t) => {
+  const api = await withApi(t)
+  await importFull(api.baseUrl, api.token)
+  const result = await fetch(`${api.baseUrl}/api/catalog?type=game&onlyWatchlist=true&watchlist=100,102&limit=1&page=1`).then((response) => response.json())
+  assert.equal(result.total, 2)
+  assert.equal(result.items.length, 1)
+  assert.ok([100, 102].includes(result.items[0].appid))
+})
+
+test("simultaneous imports are rejected and API calls are rate limited", async (t) => {
+  const api = await withApi(t, { saleDelayMs: 30, rateLimit: { limit: 100, windowMs: 1000 } })
+  const first = await fetch(`${api.baseUrl}/api/import/full`, { method: "POST", headers: { "x-import-token": api.token } })
+  assert.equal(first.status, 202)
+  const second = await fetch(`${api.baseUrl}/api/import/full`, { method: "POST", headers: { "x-import-token": api.token } })
+  assert.equal(second.status, 409)
+  await waitForIdle(api.baseUrl)
+
+  const limited = await withApi(t, { rateLimit: { limit: 1, windowMs: 1000 } })
+  assert.equal((await fetch(`${limited.baseUrl}/health`)).status, 200)
+  assert.equal((await fetch(`${limited.baseUrl}/health`)).status, 429)
+})

@@ -1,0 +1,535 @@
+import { createServer } from "node:http"
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto"
+import { gzipSync } from "node:zlib"
+import { createCatalogStore, normalizeSearch, openCatalogDatabase } from "./db.mjs"
+import { createSteamClient, decodeMetadata } from "./steam.mjs"
+import { scoreGame as scoreMatch } from "./match-score.mjs"
+
+export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
+export const STEAM_PAGE_SIZE = 100
+const MAX_STEAM_ITEMS = 50_000
+
+export function createApiServer(options = {}) {
+  const dbPath = options.dbPath ?? process.env.STEAMRADAR_DB_PATH ?? "./data/catalog.sqlite"
+  const importToken = options.importToken ?? process.env.STEAMRADAR_IMPORT_TOKEN ?? ""
+  const pageSize = options.pageSize ?? STEAM_PAGE_SIZE
+  const configuredGapMs = options.requestGapMs ?? Number(process.env.STEAM_REQUEST_GAP_MS ?? 1000)
+  const requestGapMs = Math.max(1000, Math.min(10_000, Number.isFinite(configuredGapMs) ? configuredGapMs : 1000))
+  const autoRefresh = options.autoRefresh ?? true
+  const logger = options.logger ?? console
+  const databasePromise = openCatalogDatabase(dbPath)
+  let storePromise = databasePromise.then(createCatalogStore)
+  let activeImport = null
+  let activeStats = null
+  let shuttingDown = false
+  const windows = new Map()
+  const rateLimit = options.rateLimit ?? { limit: 60, windowMs: 60_000 }
+  const requestCounter = { count: 0 }
+  const steam = options.steam ?? createSteamClient({
+    gapMs: requestGapMs,
+    fetchImpl: options.fetchImpl ?? fetch,
+    onRequest() { requestCounter.count += 1 },
+  })
+
+  const server = createServer((request, response) => {
+    void handleRequest(request, response).catch((error) => {
+      logger.error?.(JSON.stringify({ event: "api_error", message: safeMessage(error) }))
+      sendJson(response, 500, { error: "Internal server error" })
+    })
+  })
+  server.on("close", () => {
+    shuttingDown = true
+    void databasePromise.then((db) => db.close()).catch(() => {})
+  })
+
+  async function handleRequest(request, response) {
+    const ip = request.socket.remoteAddress ?? "unknown"
+    if (!takeRateLimit(windows, ip, rateLimit, Date.now())) {
+      response.setHeader("Retry-After", String(Math.ceil(rateLimit.windowMs / 1000)))
+      sendJson(response, 429, { error: "Příliš mnoho požadavků." })
+      return
+    }
+    const url = new URL(request.url ?? "/", "http://localhost")
+    const store = await storePromise
+
+    if (request.method === "GET" && url.pathname === "/health") {
+      sendJson(response, 200, { ok: true })
+      return
+    }
+    if (request.method === "GET" && url.pathname === "/api/import/status") {
+      sendJson(response, 200, { ...store.status(), running: Boolean(activeImport) || store.lockIsHeld(), active: activeStats })
+      return
+    }
+    if (request.method === "GET" && url.pathname === "/api/catalog") {
+      let filters
+      try { filters = parseFilters(url.searchParams) } catch (error) {
+        sendJson(response, 400, { error: safeMessage(error) })
+        return
+      }
+      let status = store.status()
+      if (autoRefresh && status.stale && !activeImport && !store.lockIsHeld() && !shuttingDown) startImport("full")
+      status = store.status()
+      const { where, params } = buildWhere(filters)
+      let count
+      try { count = store.queryCatalog({ where, params, orderBy: sortExpression(filters.sort), limit: 1, offset: 0 }).total }
+      catch (error) { sendJson(response, 400, { error: safeMessage(error) }); return }
+      if (count === 0 && !status.lastSuccessAt) {
+        sendJson(response, 202, { items: [], total: 0, page: filters.page, limit: filters.limit,
+          catalog: { ...status, running: Boolean(activeImport) || store.lockIsHeld(), active: activeStats } })
+        return
+      }
+      const result = store.queryCatalog({
+        where, params, orderBy: sortExpression(filters.sort), limit: filters.limit,
+        offset: (filters.page - 1) * filters.limit,
+      })
+      const catalog = { ...status, running: Boolean(activeImport) || store.lockIsHeld(), active: activeStats }
+      if (filters.minMatch > 0 || filters.sort === "match") {
+        const profile = parseProfile(url.searchParams.get("profile"))
+        if (!profile) {
+          sendJson(response, 400, { error: "Řazení nebo filtr Match Score vyžaduje parametr profile." })
+          return
+        }
+        const all = store.queryCatalog({ where, params, orderBy: sortExpression("name"), limit: 100_000, offset: 0 }).rows
+        const scored = all.map((game) => ({ game, score: scoreMatch(game, profile) }))
+          .filter((entry) => entry.score >= filters.minMatch)
+          .sort((a, b) => b.score - a.score || b.game.discount_percent - a.game.discount_percent)
+        const page = scored.slice((filters.page - 1) * filters.limit, filters.page * filters.limit)
+        sendJson(response, 200, { items: page.map((entry) => ({ ...entry.game, matchScore: entry.score })),
+          total: scored.length, page: filters.page, limit: filters.limit, catalog }, request)
+        return
+      }
+      sendJson(response, 200, { items: result.rows, total: result.total, page: filters.page, limit: filters.limit, catalog }, request)
+      return
+    }
+    if (request.method === "POST" && (url.pathname === "/api/import/sample" || url.pathname === "/api/import/full")) {
+      if (!authorized(request.headers["x-import-token"], importToken)) {
+        sendJson(response, importToken ? 401 : 503, { error: importToken ? "Neplatný import token." : "Import vyžaduje nakonfigurovaný token." })
+        return
+      }
+      if (activeImport) {
+        sendJson(response, 409, { error: "Import již probíhá.", active: activeStats })
+        return
+      }
+      if (store.lockIsHeld()) {
+        sendJson(response, 409, { error: "Import již probíhá v jiné instanci API." })
+        return
+      }
+      const kind = url.pathname.endsWith("/sample") ? "sample" : "full"
+      const job = startImport(kind)
+      sendJson(response, 202, { accepted: true, kind, startedAt: activeStats.startedAt })
+      void job
+      return
+    }
+    sendJson(response, 404, { error: "Not found" })
+  }
+
+  function startImport(kind) {
+    if (activeImport || shuttingDown) return activeImport
+    activeStats = { pages: 0, steamItems: 0, totalAvailable: null, products: 0, games: 0,
+      discountedItems: 0, nonDiscountedItems: 0, dlc: 0, packages: 0, bundles: 0,
+      hardware: 0, unknown: 0, apiRequests: 0, startedAt: Date.now() }
+    const job = runImport(kind, activeStats)
+    activeImport = job
+    void job.finally(() => {
+      if (activeImport === job) activeImport = null
+      activeStats = null
+    }).catch(() => {})
+    return job
+  }
+
+  async function runImport(kind, stats) {
+    const store = await storePromise
+    const lockToken = randomUUID()
+    if (!store.acquireImportLock(lockToken)) {
+      stats.error = "Import již běží v jiné instanci API."
+      return { failed: true, error: stats.error }
+    }
+    const startedAt = Date.now()
+    const requestCountAtStart = steam.getRequestCount?.() ?? 0
+    stats.startedAt = startedAt
+    store.setMeta("lastAttemptAt", startedAt)
+    if (kind === "full") {
+      store.setMeta("state", "importing")
+      store.setMeta("error", "")
+    } else {
+      store.setMeta("state", "sample-running")
+    }
+    store.clearStaging()
+    const now = Date.now()
+    try {
+      const dictionary = await callSteam("fetchTagDictionary")
+      const tagsAvailable = Array.isArray(dictionary) && dictionary.length > 0
+      if (!tagsAvailable) throw new Error("Steam nevrátil slovník tagů; import nebyl publikován.")
+      const maxPages = kind === "sample" ? 1 : Math.ceil(MAX_STEAM_ITEMS / pageSize)
+      let start = 0
+      let finished = false
+      while (!finished && stats.pages < maxPages) {
+        const page = await callSteam("fetchSalePage", start, pageSize)
+        store.heartbeatImportLock(lockToken)
+        stats.pages += 1
+        stats.totalAvailable = page.totalCount ?? stats.totalAvailable
+        stats.steamItems += page.rows.length
+        stats.discountedItems += page.rows.filter((row) => row.discountPercent > 0).length
+        stats.nonDiscountedItems += page.rows.filter((row) => row.discountPercent <= 0).length
+        stats.apiRequests = steam.getRequestCount ? steam.getRequestCount() - requestCountAtStart : stats.apiRequests
+        logProgress(logger, kind, stats)
+        if (page.rows.length === 0) {
+          if (page.totalCount !== null && start < page.totalCount) throw new Error(`Steam page ${start} neobsahuje parsovatelné položky.`)
+          finished = true
+          break
+        }
+        const saleRows = page.rows.filter((row) => row.discountPercent > 0)
+        const appids = [...new Set(saleRows.filter((row) => row.appid).map((row) => row.appid))]
+        const metadataRows = appids.length ? await callSteam("fetchMetadata", appids) : []
+        const metadata = options.steam?.fetchMetadata ? metadataMap(metadataRows, dictionary) : decodeMetadata(metadataRows, dictionary)
+        const prepared = saleRows.map((row) => {
+          const details = row.appid ? metadata.get(row.appid) : null
+          const productType = row.productType === "unknown" ? details?.appType ?? "unknown" : row.productType
+          return {
+            ...row,
+            productKey: row.productKey ?? `${row.productType === "package" ? "sub" : row.productType === "bundle" ? "bundle" : "app"}:${row.appid ?? row.packageId}`,
+            productType,
+            priceInitialCents: row.priceInitialCents ?? row.priceInitial ?? null,
+            priceFinalCents: row.priceFinalCents ?? row.priceFinal ?? null,
+            tags: details?.tags?.length ? details.tags : row.tags ?? [],
+            steamTagWeights: details?.steamTagWeights?.length ? details.steamTagWeights : row.steamTagWeights ?? [],
+            genres: details?.genres?.length ? details.genres : row.genres ?? [],
+            reviewPercent: details?.reviewPercent ?? row.reviewPercent,
+            reviewCount: details?.reviewCount ?? row.reviewCount,
+            categories: details?.categories?.length ? details.categories : row.categories ?? [],
+            isFree: details?.isFree ?? false,
+            metacriticScore: details?.metacriticScore ?? null,
+            lastVerifiedAt: now,
+          }
+        })
+        store.insertPage(prepared)
+        if (kind === "sample") {
+          finished = true
+        } else {
+          start += pageSize
+          if (page.totalCount !== null && start >= page.totalCount) finished = true
+          else if (page.totalCount === null && page.rows.length < pageSize) finished = true
+          if (!finished && start >= MAX_STEAM_ITEMS) throw new Error(`Katalog přesáhl bezpečný limit ${MAX_STEAM_ITEMS} položek.`)
+        }
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      if (!finished && kind === "full") throw new Error("Import narazil na limit stránek; neúplný katalog zůstal nezveřejněný.")
+      stats.products = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging").get().n)
+      stats.games = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging WHERE product_type='game'").get().n)
+      stats.dlc = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging WHERE product_type='dlc'").get().n)
+      stats.packages = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging WHERE product_type IN ('package','bundle')").get().n)
+      stats.bundles = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging WHERE product_type='bundle'").get().n)
+      stats.hardware = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging WHERE product_type='hardware'").get().n)
+      stats.unknown = Number((await databasePromise).prepare("SELECT COUNT(*) AS n FROM catalog_staging WHERE product_type='unknown'").get().n)
+      stats.unclassified = store.stagingUnknowns()
+      if (stats.products === 0 || stats.discountedItems === 0) throw new Error("Steam výpis neobsahoval parsovatelné zlevněné položky.")
+      stats.durationMs = Date.now() - startedAt
+      stats.apiRequests = steam.getRequestCount ? steam.getRequestCount() - requestCountAtStart : stats.apiRequests
+      if (kind === "sample") {
+        ;(await databasePromise).exec("DELETE FROM catalog_staging")
+        store.setMeta("state", "sample-complete")
+        store.setMeta("sampleStats", JSON.stringify(stats))
+      } else {
+        if (stats.unknown > 0) throw new Error(`${stats.unknown} položek nemá ověřený typ ze Steamu.`)
+        store.publish({ completedAt: Date.now(), stats, requests: stats.apiRequests, durationMs: stats.durationMs })
+      }
+      logger.info?.(JSON.stringify({ event: `${kind}_import_complete`, ...stats }))
+      return stats
+    } catch (error) {
+      const durationMs = Date.now() - startedAt
+      stats.durationMs = durationMs
+      stats.apiRequests = steam.getRequestCount ? steam.getRequestCount() - requestCountAtStart : stats.apiRequests
+      if (kind === "full") store.failImport(error, Date.now(), stats.apiRequests, durationMs)
+      else {
+        ;(await databasePromise).exec("DELETE FROM catalog_staging")
+        store.setMeta("state", "sample-failed")
+        store.setMeta("sampleError", safeMessage(error))
+      }
+      logger.error?.(JSON.stringify({ event: `${kind}_import_failed`, error: safeMessage(error), ...stats }))
+      return { failed: true, error: safeMessage(error), stats }
+    } finally {
+      store.releaseImportLock(lockToken)
+    }
+
+    async function callSteam(method, ...args) {
+      if (!steam.getRequestCount) stats.apiRequests += 1
+      return steam[method](...args)
+    }
+  }
+
+  return server
+}
+
+function parseFilters(search) {
+  const integer = (key, fallback, min, max) => {
+    const raw = search.get(key)
+    if (raw === null) return fallback
+    if (!/^\d+$/.test(raw)) throw new Error(`Neplatný filtr ${key}.`)
+    return Math.max(min, Math.min(max, Number(raw)))
+  }
+  const type = search.get("type") ?? "all"
+  if (!new Set(["all", "game", "dlc", "package", "bundle", "software", "demo", "mod", "video", "guide", "music", "hardware", "unknown"]).has(type)) throw new Error("Neplatný typ položky.")
+  return {
+    page: integer("page", 1, 1, 1_000_000),
+    limit: integer("limit", 30, 1, 100),
+    type,
+    q: normalizeSearch(search.get("q") ?? "").slice(0, 100),
+    minDiscount: integer("minDiscount", 0, 0, 100),
+    maxDiscount: integer("maxDiscount", 100, 0, 100),
+    minPriceCents: integer("minPriceCents", 0, 0, 100_000_000),
+    maxPriceCents: integer("maxPriceCents", 100_000_000, 0, 100_000_000),
+    minReviewPercent: integer("minReviewPercent", 0, 0, 100),
+    minReviewCount: integer("minReviewCount", 0, 0, 100_000_000),
+    minMetacritic: integer("minMetacritic", 0, 0, 100),
+    yearFrom: integer("yearFrom", 0, 0, 3000),
+    yearTo: integer("yearTo", 3000, 0, 3000),
+    genres: listParam(search, "genre"),
+    excludedGenres: listParam(search, "excludeGenre"),
+    platforms: listParam(search, "platform"),
+    categories: listParam(search, "category"),
+    exclusions: listParam(search, "exclude"),
+    isFree: search.has("isFree") ? search.get("isFree") === "true" : null,
+    onlyNew: search.get("onlyNew") === "true",
+    onlyWatchlist: search.get("onlyWatchlist") === "true",
+    watchlist: listIds(search.get("watchlist")),
+    minMatch: integer("minMatch", 0, 0, 100),
+    sort: search.get("sort") ?? "discount",
+  }
+}
+
+function buildWhere(filters) {
+  const clauses = ["discount_percent > 0"]
+  const params = []
+  const add = (clause, ...values) => { clauses.push(clause); params.push(...values) }
+  if (filters.type !== "all") {
+    if (filters.type === "package") add("product_type IN ('package','bundle')")
+    else add("product_type = ?", filters.type)
+  }
+  if (filters.q) add("instr(name_folded, ?) > 0", filters.q)
+  add("discount_percent >= ? AND discount_percent <= ?", filters.minDiscount, filters.maxDiscount)
+  add("price_final_cents >= ? AND price_final_cents <= ?", filters.minPriceCents, filters.maxPriceCents)
+  if (filters.minReviewPercent > 0) add("review_percent IS NOT NULL AND review_percent >= ?", filters.minReviewPercent)
+  if (filters.minReviewCount > 0) add("review_count IS NOT NULL AND review_count >= ?", filters.minReviewCount)
+  if (filters.minMetacritic > 0) add("metacritic_score IS NOT NULL AND metacritic_score >= ?", filters.minMetacritic)
+  if (filters.yearFrom > 0) add("release_year IS NOT NULL AND release_year >= ?", filters.yearFrom)
+  if (filters.yearTo < 3000) add("(release_year IS NULL OR release_year <= ?)", filters.yearTo)
+  if (filters.isFree !== null) add("is_free = ?", filters.isFree ? 1 : 0)
+  if (filters.genres.length) {
+    const predicates = filters.genres.map(() => "EXISTS (SELECT 1 FROM json_each(catalog.genres) WHERE value = ?)")
+    clauses.push(`(${predicates.join(" OR ")})`)
+    params.push(...filters.genres)
+  }
+  for (const genre of filters.excludedGenres) add("NOT EXISTS (SELECT 1 FROM json_each(catalog.genres) WHERE value = ?)", genre)
+  if (filters.platforms.length) {
+    const predicates = filters.platforms.map(() => "EXISTS (SELECT 1 FROM json_each(catalog.platforms) WHERE value = ?)")
+    clauses.push(`(${predicates.join(" OR ")})`)
+    params.push(...filters.platforms)
+  }
+  for (const category of filters.categories) add("EXISTS (SELECT 1 FROM json_each(catalog.categories) WHERE value = ?)", category)
+  if (filters.onlyNew) add("first_seen_at >= ?", Date.now() - 72 * 60 * 60 * 1000)
+  if (filters.onlyWatchlist) {
+    if (!filters.watchlist.length) add("0=1")
+    else {
+      clauses.push(`appid IN (${filters.watchlist.map(() => "?").join(",")})`)
+      params.push(...filters.watchlist)
+    }
+  }
+  for (const exclusion of filters.exclusions) {
+    const conditions = {
+      soulslike: "NOT EXISTS (SELECT 1 FROM json_each(catalog.genres) WHERE value='soulslike') AND NOT EXISTS (SELECT 1 FROM json_each(catalog.tags) WHERE lower(value)='souls-like')",
+      hard: "NOT EXISTS (SELECT 1 FROM json_each(catalog.tags) WHERE lower(value) IN ('difficult','permadeath'))",
+      time_pressure: "NOT EXISTS (SELECT 1 FROM json_each(catalog.tags) WHERE lower(value) IN ('time attack','time management'))",
+      competitive: "NOT EXISTS (SELECT 1 FROM json_each(catalog.categories) WHERE value='pvp') AND NOT EXISTS (SELECT 1 FROM json_each(catalog.tags) WHERE lower(value) IN ('pvp','competitive'))",
+      early_access: "NOT EXISTS (SELECT 1 FROM json_each(catalog.genres) WHERE value='early_access') AND NOT EXISTS (SELECT 1 FROM json_each(catalog.tags) WHERE lower(value)='early access')",
+      free_to_play: "is_free=0 AND NOT EXISTS (SELECT 1 FROM json_each(catalog.genres) WHERE value='free_to_play')",
+      vr_only: "NOT EXISTS (SELECT 1 FROM json_each(catalog.tags) WHERE lower(value) IN ('vr','vr only'))",
+      dlc: "product_type!='dlc'",
+      soundtrack: "product_type!='music' AND product_type!='soundtrack' AND name_folded NOT LIKE '%soundtrack%' AND name_folded NOT LIKE '%sound track%' AND name_folded NOT LIKE '%original score%'",
+      software: "product_type IN ('game','dlc','package','bundle','unknown')",
+    }[exclusion]
+    if (conditions) clauses.push(`(${conditions})`)
+  }
+  return { where: clauses.join(" AND "), params }
+}
+
+function sortExpression(sort) {
+  const options = {
+    discount: "discount_percent DESC, price_final_cents ASC, name_folded ASC",
+    price: "price_final_cents ASC, discount_percent DESC, name_folded ASC",
+    review: "review_percent DESC, review_count DESC, name_folded ASC",
+    year: "release_year DESC, name_folded ASC",
+    name: "name_folded ASC",
+  }
+  if (sort === "match") return options.name
+  if (!options[sort]) throw new Error("Neplatné řazení.")
+  return options[sort]
+}
+
+function listParam(search, key) {
+  return [...new Set(search.getAll(key).flatMap((value) => value.split(","))
+    .map((value) => value.trim()).filter((value) => /^[a-z0-9_-]{1,50}$/i.test(value)))].slice(0, 30)
+}
+
+function listIds(raw) {
+  if (!raw) return []
+  return [...new Set(raw.split(",").map((value) => Number(value.trim()))
+    .filter((value) => Number.isSafeInteger(value) && value > 0))].slice(0, 500)
+}
+
+function metadataMap(items, dictionary) {
+  const names = new Map((Array.isArray(dictionary) ? dictionary : []).map((tag) => [tag.tagid, tag.english_name ?? tag.name]))
+  return new Map(items.map((item) => [item.appid, {
+    appType: item.appType ?? "unknown",
+    tags: item.tags ?? [],
+    steamTagWeights: item.steamTagWeights ?? [],
+    genres: item.genres ?? [],
+    reviewPercent: item.reviewPercent ?? null,
+    reviewCount: item.reviewCount ?? null,
+    categories: item.categories ?? [],
+    isFree: item.isFree ?? false,
+    metacriticScore: item.metacriticScore ?? null,
+  }]))
+}
+
+function takeRateLimit(windows, key, config, now) {
+  let window = windows.get(key)
+  if (!window || now - window.start >= config.windowMs) window = { start: now, count: 0 }
+  window.count += 1
+  windows.set(key, window)
+  if (windows.size > 500) {
+    for (const [ip, entry] of windows) if (now - entry.start >= config.windowMs) windows.delete(ip)
+  }
+  return window.count <= config.limit
+}
+
+function authorized(header, expected) {
+  if (!expected || typeof header !== "string") return false
+  const actual = Buffer.from(header)
+  const target = Buffer.from(expected)
+  return actual.length === target.length && timingSafeEqual(actual, target)
+}
+
+function sendJson(response, status, value, request = null) {
+  if (response.headersSent) return
+  const body = Buffer.from(JSON.stringify(value))
+  const etag = `W/"${createHash("sha256").update(body).digest("hex")}"`
+  if (request?.headers["if-none-match"] === etag) {
+    response.writeHead(304, { etag, "cache-control": "private, max-age=0, must-revalidate" })
+    response.end()
+    return
+  }
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": request ? "private, max-age=0, must-revalidate" : "no-store",
+    "x-content-type-options": "nosniff",
+    etag,
+    vary: "accept-encoding",
+  }
+  if (request?.headers["accept-encoding"]?.includes("gzip")) {
+    headers["content-encoding"] = "gzip"
+    response.writeHead(status, headers)
+    response.end(gzipSync(body))
+  } else {
+    response.writeHead(status, headers)
+    response.end(body)
+  }
+}
+
+function logProgress(logger, kind, stats) {
+  if (stats.pages === 1 || stats.pages % 10 === 0 || stats.totalAvailable !== null && stats.steamItems >= stats.totalAvailable) {
+    logger.info?.(JSON.stringify({ event: `${kind}_import_progress`, pages: stats.pages, steamItems: stats.steamItems, totalAvailable: stats.totalAvailable }))
+  }
+}
+
+function safeMessage(error) {
+  return (error instanceof Error ? error.message : "Import se nezdařil.").replace(/[\r\n\t]/g, " ").slice(0, 240)
+}
+
+function parseProfile(raw) {
+  if (!raw || raw.length > 4000) return null
+  try {
+    const profile = JSON.parse(raw)
+    const keys = ["strongGenres", "moderateGenres", "gameplayElements", "strongNegatives", "moderateNegatives"]
+    if (keys.some((key) => profile[key] !== undefined && (!Array.isArray(profile[key]) || profile[key].length > 30 || profile[key].some((value) => typeof value !== "string")))) return null
+    return Object.fromEntries(keys.map((key) => [key, profile[key] ?? []]))
+  } catch { return null }
+}
+
+function scoreGame(game, profile) {
+  const tags = new Set(game.tags.map((tag) => tag.toLowerCase()))
+  const genres = new Set(game.genres)
+  const has = (option) => option.tags.some((tag) => tags.has(tag.toLowerCase())) || option.genres.some((genre) => genres.has(genre))
+  const genreOptions = {
+    tactical_rpg: { tags: ["Tactical RPG"], genres: ["tactical_rpg"] },
+    turn_based_tactics: { tags: ["Turn-Based Tactics", "Turn-Based Combat"], genres: ["turn_based_tactics"] },
+    turn_based_strategy: { tags: ["Turn-Based Strategy", "4X"], genres: ["turn_based_strategy"] },
+    crpg: { tags: ["CRPG"], genres: ["crpg"] },
+    squad_tactics: { tags: ["Squad-Based Tactics", "Tactical"], genres: ["squad_tactics"] },
+    story_rpg: { tags: ["Story Rich", "RPG"], genres: ["rpg", "story_rich"] },
+    open_world_rpg: { tags: ["Open World"], genres: ["open_world", "rpg"] },
+    exploration: { tags: ["Exploration"], genres: ["exploration"] },
+    management: { tags: ["Management", "Base Building"], genres: ["management"] },
+    action_rpg: { tags: ["Action RPG"], genres: ["action_rpg"] },
+    strategy: { tags: ["Strategy"], genres: ["strategy"] },
+    adventure: { tags: ["Adventure"], genres: ["adventure"] },
+    survival: { tags: ["Survival"], genres: ["survival"] },
+    simulation: { tags: ["Simulation"], genres: ["simulation"] },
+  }
+  const gameplayOptions = {
+    tactical_combat: ["Tactical", "Turn-Based Combat", "Tactical RPG"],
+    character_progression: ["RPG", "Character Customization", "Party-Based RPG"],
+    combat_depth: ["Turn-Based Combat", "Combat", "Tactical"], exploration: ["Exploration"],
+    meaningful_choices: ["Choices Matter", "Multiple Endings"], single_player: ["Singleplayer"],
+    production_quality: ["Great Soundtrack", "Atmospheric"],
+  }
+  let genreRaw = 0
+  for (const key of profile.strongGenres) if (genreOptions[key] && has(genreOptions[key])) genreRaw += 1
+  for (const key of profile.moderateGenres) if (genreOptions[key] && has(genreOptions[key])) genreRaw += 0.55
+  const genreScore = Math.min(1, genreRaw / 2) * 30
+  let gameplayMatches = 0
+  for (const key of profile.gameplayElements) {
+    const option = gameplayOptions[key]
+    if (option && option.some((tag) => tags.has(tag.toLowerCase()))) gameplayMatches += 1
+  }
+  const gameplayScore = Math.min(1, gameplayMatches / 4) * 25
+  const reviewEffective = game.reviewPercent == null ? null : game.reviewPercent * Math.min(1, (game.review_count ?? 0) / 400) + 65 * (1 - Math.min(1, (game.review_count ?? 0) / 400))
+  const reviewScore = reviewEffective == null ? 8 : reviewEffective / 100 * 20
+  const price = game.price_final_cents == null ? 0 : game.price_final_cents / 100
+  const priceScore = Math.min(10, Math.min(1, game.discount_percent / 80) * 6 + (price <= 5 ? 4 : price <= 10 ? 3 : price <= 20 ? 2 : price <= 30 ? 1 : 0))
+  let penalty = 0
+  for (const key of profile.strongNegatives) {
+    const option = {
+      soulslike: { tags: ["Souls-like"], genres: ["soulslike"] },
+      punishing_difficulty: { tags: ["Difficult", "Permadeath"], genres: [] },
+      time_pressure: { tags: ["Time Attack", "Time Management"], genres: [] },
+      forced_multiplayer: { tags: ["PvP", "Competitive", "Massively Multiplayer"], genres: ["mmo"] },
+      extreme_grind: { tags: ["Grinding"], genres: [] },
+    }[key]
+    if (option && has(option)) penalty += 12
+  }
+  for (const key of profile.moderateNegatives) {
+    const option = {
+      dialogue_heavy: { tags: ["Visual Novel", "Text-Based", "Interactive Fiction"], genres: [] },
+      text_heavy: { tags: ["Text-Based"], genres: [] },
+      unpolished_early_access: { tags: ["Early Access"], genres: ["early_access"] },
+    }[key]
+    if (option && has(option)) penalty += 4
+  }
+  const weights = new Map(game.steamTagWeights.map((tag) => [tag.name.toLowerCase(), tag.rank]))
+  const tacticalKeys = ["tactical_rpg", "turn_based_tactics", "turn_based_strategy", "crpg", "squad_tactics"]
+  const rank = (name) => weights.get(name.toLowerCase()) ?? 99
+  let bonus = 0
+  let confirmedTactical = false
+  for (const key of profile.strongGenres.filter((genre) => tacticalKeys.includes(genre))) {
+    const best = Math.min(...(genreOptions[key]?.tags ?? []).map(rank), 99)
+    if (best <= 15) confirmedTactical = true
+    if (best <= 5) bonus += 5
+    else if (best <= 10) bonus += 3
+    else if (best <= 15) bonus += 1
+  }
+  const hasRankedSteamTags = game.tag_source === "steam-store-browse" && game.steam_tag_weights.length > 0
+  const tagPenalty = hasRankedSteamTags && !confirmedTactical && profile.strongGenres.some((genre) => tacticalKeys.includes(genre)) ? 10 : 0
+  const total = Math.min(30, genreScore + Math.min(16, bonus)) + gameplayScore + reviewScore
+    + Math.max(0, 15 - penalty * 0.4) + priceScore - Math.min(15, penalty) - tagPenalty
+  return Math.max(0, Math.min(100, Math.round(total)))
+}

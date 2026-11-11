@@ -1,0 +1,16 @@
+services:
+  steamradar-api:
+    build: .
+    container_name: steamradar-api
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3001
+      STEAMRADAR_DB_PATH: /data/catalog.sqlite
+      STEAMRADAR_IMPORT_TOKEN: ${STEAMRADAR_IMPORT_TOKEN:?Set STEAMRADAR_IMPORT_TOKEN in the environment}
+      STEAM_REQUEST_GAP_MS: ${STEAM_REQUEST_GAP_MS:-1000}
+    volumes:
+      - ./data:/data

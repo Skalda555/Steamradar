@@ -1,0 +1,16 @@
+STEAMRADAR — aktualni export Macaly, 10. 11. 2026
+Zdroj: Macaly projekt yuj96dzjg3wszk91v8a0ekxx
+Git commit: c4de7d8
+Souboru kodu/konfigurace: 187
+
+Obsahuje Live Search, strankovani slev az 500 polozek na pozadani,
+GG.deals dialog, Convex funkce, soubory pro sestaveni a testy.
+
+ZAMERNE NENI PRILOZENO: .env.local, API klice, tajne hodnoty,
+.git, .macaly, .sandbox, node_modules, vystup buildu a lokalni cache.
+Bez env promennych nebude fungovat vzdaleny Convex backend.
+Nove tajne klice pridejte pouze do bezpecne lokalni konfigurace.
+
+Tento export jeste neni migrovany na Synology/SQLite.
+Pro Codex: nainstalovat balicky (npm ci), pak overit projekt a
+postupne migrovat backend. Nezasahovat do produkcniho Macaly.

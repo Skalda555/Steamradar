@@ -1,0 +1,40 @@
+{
+  "default": {
+    "openGraph": {}
+  },
+  "/": {
+    "title": "SteamRadar – slevy na Steamu podle vašeho vkusu",
+    "description": "Objevujte zlevněné hry přímo na Steamu a řaďte je podle osobní shody. Filtry, seznam přání a reálné ceny pro region ČR.",
+    "openGraph": {}
+  },
+  "/nejlepsi-shody": {
+    "title": "Nejlepší shody na Steamu podle vašich preferencí",
+    "description": "Zlevněné hry na Steamu seřazené podle osobní shody. U každé hry vidíte vysvětlení skóre a spolehlivost doporučení.",
+    "openGraph": {}
+  },
+  "/nove-slevy": {
+    "title": "Nové slevy na Steamu, které SteamRadar právě našel",
+    "description": "Přehled slev, které se v katalogu SteamRadar objevily za poslední tři dny, včetně ceny, slevy a hodnocení ze Steamu.",
+    "openGraph": {}
+  },
+  "/seznam-prani": {
+    "title": "Seznam přání: hlídejte si ceny her na Steamu",
+    "description": "Uložte si hry ze Steamu, nastavte cílovou cenu a minimální slevu. SteamRadar ukáže, kdy je nabídka výhodná.",
+    "openGraph": {}
+  },
+  "/osobni-radar": {
+    "title": "Osobní radar, skryté klenoty a Steam knihovna | SteamRadar",
+    "description": "Najděte skryté kvalitní Steam hry, nastavte si osobní radar nově zachycených slev a skrývejte vlastněné a nezajímavé hry.",
+    "openGraph": {}
+  },
+  "/ceny-klicu": {
+    "title": "Ceny herních klíčů – Steam a GG.deals | SteamRadar",
+    "description": "Porovnejte aktuální ceny her na Steamu s nejnižšími cenami keyshopů a oficiálních obchodů přes GG.deals. Žádná databáze her.",
+    "openGraph": {}
+  },
+  "/nastaveni": {
+    "title": "Nastavení herního profilu a filtrů | SteamRadar",
+    "description": "Upravte preferované žánry, herní prvky a negativní preference. Exportujte nebo importujte nastavení a seznam přání.",
+    "openGraph": {}
+  }
+}
