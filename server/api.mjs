@@ -4,9 +4,11 @@ import { gzipSync } from "node:zlib"
 import { createCatalogStore, normalizeSearch, openCatalogDatabase } from "./db.mjs"
 import { createSteamClient, decodeMetadata } from "./steam.mjs"
 import { scoreGame as scoreMatch } from "./match-score.mjs"
-import { lookupGGDeals } from "./ggdeals.mjs"
+import { configuredGGDealsApiKey, lookupGGDeals } from "./ggdeals.mjs"
 import { fetchFeaturedGames, fetchSteamAppDetails, fetchSteamSpy, searchSteamGames } from "./steam-live.mjs"
 import { handleSteamAuth } from "./steam-auth.mjs"
+import { getExchangeRates } from "./exchange-rates.mjs"
+import { createRadarCache } from "./radar-cache.mjs"
 
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const STEAM_PAGE_SIZE = 100
@@ -28,6 +30,12 @@ export function createApiServer(options = {}) {
     .map((origin) => String(origin).trim()).filter(Boolean))
   const databasePromise = openCatalogDatabase(dbPath)
   let storePromise = databasePromise.then(createCatalogStore)
+  const radarCachePromise = databasePromise.then(createRadarCache)
+  let radarStepPromise = null
+  let radarScanPromise = null
+  let radarScanError = null
+  let radarLatestPage = null
+  let radarRecentPages = []
   let activeImport = null
   let activeStats = null
   let activeMetacritic = null
@@ -36,6 +44,7 @@ export function createApiServer(options = {}) {
   const ggDealsWindows = new Map()
   const rateLimit = options.rateLimit ?? { limit: 60, windowMs: 60_000 }
   const requestCounter = { count: 0 }
+  let radarDictionaryPromise = null
   const steam = options.steam ?? createSteamClient({
     gapMs: requestGapMs,
     fetchImpl: options.fetchImpl ?? fetch,
@@ -50,8 +59,84 @@ export function createApiServer(options = {}) {
   })
   server.on("close", () => {
     shuttingDown = true
-    void databasePromise.then((db) => db.close()).catch(() => {})
+    void Promise.allSettled([radarScanPromise,radarStepPromise].filter(Boolean))
+      .then(() => databasePromise).then((db) => db.close()).catch(() => {})
   })
+
+  async function scanRadarPage() {
+    const cache=await radarCachePromise
+    const state=cache.status()
+    if(state.complete)return {scan:state,items:[],removedIds:[]}
+    const start=state.nextStart
+    const page=await steam.fetchRadarPage(start,STEAM_PAGE_SIZE)
+    if(!Number.isSafeInteger(page.totalCount)||page.totalCount<0)throw new Error("Steam nevrátil celkový počet položek.")
+    if(start<page.totalCount&&page.rows.length===0)throw new Error("Steam vrátil předčasně prázdnou stránku.")
+    const rows=page.rows.filter(row=>row.appid&&row.discountPercent===0)
+    const known=new Map(rows.map(row=>[row.appid,cache.known(row.appid)]))
+    const missing=[...new Set(rows.filter(row=>!known.get(row.appid)&&!cache.knownNonGame(row.appid)).map(row=>row.appid))]
+    let metadata=new Map()
+    if(missing.length){
+      if(!radarDictionaryPromise)radarDictionaryPromise=steam.fetchTagDictionary().then(tags=>{
+        if(!Array.isArray(tags)||!tags.length)throw new Error("Steam nevrátil seznam tagů.")
+        return tags
+      }).catch(error=>{radarDictionaryPromise=null;throw error})
+      const dictionary=await radarDictionaryPromise
+      const raw=await steam.fetchMetadata(missing)
+      metadata=options.steam?.fetchMetadata?metadataMap(raw,dictionary):decodeMetadata(raw,dictionary)
+    }
+    let unverified=0
+    const excludedIds=[]
+    const items=rows.flatMap(row=>{
+      const old=known.get(row.appid)
+      if(!old&&cache.knownNonGame(row.appid))return []
+      const details=metadata.get(row.appid)
+      if(!old&&(!details||details.appType==="unknown")){unverified++;return []}
+      if(!old&&details.appType!=="game"){excludedIds.push(row.appid);return []}
+      const item={...(old??{}),appid:row.appid,name:row.name,headerImage:row.headerImage,steamUrl:row.steamUrl,
+        currency:row.currency,priceInitial:row.priceInitialCents??row.priceInitial??null,priceFinal:row.priceFinalCents??row.priceFinal??null,
+        discountPercent:0,releaseYear:row.releaseYear??old?.releaseYear??null,reviewPercent:details?.reviewPercent??row.reviewPercent??old?.reviewPercent??null,
+        reviewCount:details?.reviewCount??row.reviewCount??old?.reviewCount??null,
+        genres:details?.genres??old?.genres??[],tags:details?.tags??old?.tags??[],
+        steamTagWeights:details?.steamTagWeights??old?.steamTagWeights??[],
+        tagSource:details?.steamTagWeights?.length?"steam-store-browse":old?.tagSource??null,
+        platforms:row.platforms??old?.platforms??[],categories:details?.categories??old?.categories??[],
+        appType:"game",isFree:details?.isFree??old?.isFree??false,lastVerifiedAt:Date.now()}
+      return [item]
+    })
+    const removedIds=[...new Set(page.rows.filter(row=>row.appid&&row.discountPercent>0).map(row=>row.appid))]
+    const scan=cache.savePage(start,page.totalCount,items,removedIds,unverified,excludedIds)
+    return {start,scan,items,removedIds}
+  }
+
+  function startRadarScan() {
+    if (radarScanPromise || radarStepPromise) return
+    radarScanError = null
+    radarLatestPage = null
+    radarRecentPages = []
+    radarScanPromise = Promise.resolve().then(async () => {
+      const cache = await radarCachePromise
+      while (!shuttingDown) {
+        if (cache.status().complete) return
+        radarLatestPage = await scanRadarPage()
+        radarRecentPages.push(radarLatestPage)
+        if (radarRecentPages.length > 20) radarRecentPages.shift()
+      }
+    }).catch((error) => {
+      radarScanError = safeMessage(error)
+      logger.error?.(JSON.stringify({ event: "radar_scan_error", message: radarScanError }))
+    }).finally(() => { radarScanPromise = null })
+  }
+
+  async function getRadarScanState(afterStart = -100) {
+    const cache = await radarCachePromise
+    return {
+      scan: cache.status(),
+      running: Boolean(radarScanPromise),
+      error: radarScanError,
+      latestPage: radarLatestPage,
+      latestPages: radarRecentPages.filter((page) => page.start > afterStart),
+    }
+  }
 
   async function handleRequest(request, response) {
     const origin = request.headers.origin
@@ -79,10 +164,121 @@ export function createApiServer(options = {}) {
     }
     const url = new URL(request.url ?? "/", "http://localhost")
     const store = await storePromise
+    const radarOriginAllowed = !origin || corsOrigins.has(origin) || (() => {
+      try { const parsed = new URL(origin); return ["http:", "https:"].includes(parsed.protocol) && parsed.host === request.headers.host }
+      catch { return false }
+    })()
 
     if (url.pathname.startsWith("/steam/")) {
       const authResponse = await handleSteamAuth(toWebRequest(request, url), { fetchImpl: options.fetchImpl ?? fetch })
       await sendWebResponse(response, authResponse)
+      return
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/exchange-rates") {
+      try {
+        sendJsonNoStore(response, 200, await getExchangeRates({ fetchImpl: options.fetchImpl ?? fetch }))
+      } catch {
+        sendJsonNoStore(response, 503, { error: "Kurz ČNB pro přepočet cen není dostupný." })
+      }
+      return
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/radar/cache") {
+      const afterRaw=url.searchParams.get("after")
+      if(afterRaw!==null){
+        const limitRaw=url.searchParams.get("limit")??"5000"
+        if(!/^\d{1,10}$/.test(afterRaw)||!/^\d{1,5}$/.test(limitRaw)||Number(limitRaw)<1||Number(limitRaw)>5000){
+          sendJsonNoStore(response,400,{error:"Neplatná stránka uloženého radaru."});return
+        }
+        const cache=await radarCachePromise
+        sendJsonNoStore(response,200,cache.listAfter(Number(afterRaw),Number(limitRaw)))
+        return
+      }
+      const raw=url.searchParams.get("offset")??"0"
+      if(!/^\d{1,7}$/.test(raw)){sendJsonNoStore(response,400,{error:"Neplatná stránka uloženého radaru."});return}
+      const cache=await radarCachePromise
+      sendJsonNoStore(response,200,cache.list(Number(raw),1000))
+      return
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/radar/scan/status") {
+      const raw=url.searchParams.get("afterStart")??"-100"
+      if(!/^-?\d{1,10}$/.test(raw)){sendJsonNoStore(response,400,{error:"Neplatný průběh hledání."});return}
+      sendJsonNoStore(response,200,await getRadarScanState(Number(raw)))
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/radar/scan/start") {
+      if(!radarOriginAllowed){sendJsonNoStore(response,403,{error:"Nepovolený původ."});return}
+      if(radarStepPromise){sendJsonNoStore(response,409,{error:"Počkejte na dokončení aktuální stránky."});return}
+      const cache=await radarCachePromise
+      if(!cache.status().complete)startRadarScan()
+      sendJsonNoStore(response,200,await getRadarScanState(cache.status().nextStart-100))
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/radar/scan/restart") {
+      if(!radarOriginAllowed){sendJsonNoStore(response,403,{error:"Nepovolený původ."});return}
+      if(radarStepPromise||radarScanPromise){sendJsonNoStore(response,409,{error:"Počkejte na dokončení aktuální stránky."});return}
+      const cache=await radarCachePromise
+      if(!cache.status().complete){sendJsonNoStore(response,409,{error:"Nejdříve dokončete nebo obnovte rozečtené hledání."});return}
+      sendJsonNoStore(response,200,{scan:cache.restart()})
+      return
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/radar/scan/step") {
+      if(!radarOriginAllowed){sendJsonNoStore(response,403,{error:"Nepovolený původ."});return}
+      if(radarScanPromise){sendJsonNoStore(response,409,{error:"Hledání už pokračuje na serveru."});return}
+      if(!radarStepPromise){
+        radarStepPromise=scanRadarPage().finally(()=>{radarStepPromise=null})
+      }
+      try {sendJsonNoStore(response,200,await radarStepPromise)}
+      catch(error){
+        logger.error?.(JSON.stringify({event:"radar_scan_error",message:safeMessage(error)}))
+        sendJsonNoStore(response,502,{error:"Hledání se přerušilo. Uložený průběh zůstává zachován; zkuste pokračovat."})
+      }
+      return
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/radar/steam-page") {
+      const raw = url.searchParams.get("start") ?? "0"
+      if (!/^\d{1,7}$/.test(raw) || Number(raw) % STEAM_PAGE_SIZE !== 0) {
+        sendJsonNoStore(response, 400, { error: "Neplatná stránka radaru." })
+        return
+      }
+      try {
+        if (!radarDictionaryPromise) radarDictionaryPromise = steam.fetchTagDictionary().then(tags => {
+          if (!Array.isArray(tags) || !tags.length) throw new Error("Steam nevrátil seznam tagů.")
+          return tags
+        }).catch(error => { radarDictionaryPromise = null; throw error })
+        const dictionary = await radarDictionaryPromise
+        const start = Number(raw)
+        const page = await steam.fetchRadarPage(start, STEAM_PAGE_SIZE)
+        if (!Number.isSafeInteger(page.totalCount) || page.totalCount < 0) throw new Error("Steam nevrátil celkový počet položek.")
+        if (start < page.totalCount && page.rows.length === 0) throw new Error("Steam vrátil prázdnou stránku před koncem seznamu.")
+        const rows = page.rows.filter(row => row.appid && row.discountPercent === 0)
+        const ids = [...new Set(rows.map(row => row.appid))]
+        const metadataRows = ids.length ? await steam.fetchMetadata(ids) : []
+        const metadata = options.steam?.fetchMetadata ? metadataMap(metadataRows, dictionary) : decodeMetadata(metadataRows, dictionary)
+        const items = rows.flatMap(row => {
+          const details = metadata.get(row.appid)
+          if (details?.appType !== "game") return []
+          return [{ appid: row.appid, name: row.name, headerImage: row.headerImage, steamUrl: row.steamUrl,
+            currency: row.currency, priceInitial: row.priceInitialCents, priceFinal: row.priceFinalCents,
+            discountPercent: 0, reviewPercent: details.reviewPercent ?? row.reviewPercent,
+            reviewCount: details.reviewCount ?? row.reviewCount, genres: details.genres ?? [],
+            tags: details.tags ?? [], steamTagWeights: details.steamTagWeights ?? [],
+            tagSource: details.steamTagWeights?.length ? "steam-store-browse" : null,
+            platforms: row.platforms ?? [], categories: details.categories ?? [], appType: "game",
+            isFree: details.isFree ?? false, lastVerifiedAt: Date.now() }]
+        })
+        const unverified = rows.filter(row => !metadata.has(row.appid) || metadata.get(row.appid)?.appType === "unknown").length
+        sendJsonNoStore(response, 200, { start, total: page.totalCount, items, unverified })
+      } catch (error) {
+        logger.error?.(JSON.stringify({ event: "radar_steam_page_error", message: safeMessage(error) }))
+        sendJsonNoStore(response, 502, { error: "Hry ze Steamu se nepodařilo načíst. Zkuste hledání znovu." })
+      }
       return
     }
 
@@ -97,7 +293,7 @@ export function createApiServer(options = {}) {
       if (!body.ok) { sendJson(response, body.status, { error: body.error }, request); return }
       try {
         const result = await (options.ggDealsLookup ?? lookupGGDeals)(body.value.appid, {
-          apiKey: options.ggDealsApiKey ?? process.env.GGDEALS_API_KEY,
+          apiKey: options.ggDealsApiKey ?? configuredGGDealsApiKey(),
           fetchImpl: options.fetchImpl ?? fetch,
         })
         sendJsonNoStore(response, 200, result)
@@ -163,7 +359,7 @@ export function createApiServer(options = {}) {
     }
 
     if (request.method === "GET" && url.pathname === "/health") {
-      sendJson(response, 200, { ok: true })
+      sendJson(response, 200, { ok: true, apiVersion: 4 })
       return
     }
     if (request.method === "GET" && url.pathname === "/api/import/status") {

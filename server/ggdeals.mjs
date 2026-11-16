@@ -1,5 +1,13 @@
 const DEFAULT_URL = "https://api.gg.deals/v1/prices/by-steam-app-id/"
 
+export function configuredGGDealsApiKey(env = process.env) {
+  for (const name of ["GGDEALS_API_KEY", "GGDEALS_API"]) {
+    const value = env[name]
+    if (typeof value === "string" && value.trim()) return value
+  }
+  return undefined
+}
+
 export function parseGGDealsPrices(payload, appid) {
   if (!payload || typeof payload !== "object") throw new Error("GG.deals nevrátil platná data.")
   const envelope = payload
@@ -27,7 +35,7 @@ export function parseGGDealsPrices(payload, appid) {
   }
 }
 
-export async function lookupGGDeals(appid, { apiKey = process.env.GGDEALS_API_KEY, fetchImpl = fetch, now = Date.now } = {}) {
+export async function lookupGGDeals(appid, { apiKey = configuredGGDealsApiKey(), fetchImpl = fetch, now = Date.now } = {}) {
   if (!Number.isSafeInteger(appid) || appid <= 0 || appid > 100_000_000) {
     throw new HttpError(400, "Neplatné Steam App ID.")
   }

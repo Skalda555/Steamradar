@@ -3,12 +3,9 @@ import {Search,Loader2,ArrowUpRight,X} from "lucide-react"
 import {PROVIDERS,PROVIDER_META,type MarketplaceQuote} from "../lib/marketplace-pilot"
 import type {VerifiedStoreResult} from "../lib/steam-lookup"
 import {localApiPost} from "../lib/local-api"
+import {PriceDisplay} from "./price-display"
 
 type LookupResponse={term:string;items:VerifiedStoreResult[];searchedAt:number}
-function money(cents:number|null):string {
-  if(cents===null)return "Cena nedostupná"
-  return new Intl.NumberFormat("cs-CZ",{style:"currency",currency:"EUR"}).format(cents/100)
-}
 export function SteamLookupPanel({quotes}:{quotes:MarketplaceQuote[]}){
   const [term,setTerm]=useState("")
   const [result,setResult]=useState<LookupResponse|null>(null)
@@ -72,12 +69,12 @@ export function SteamLookupPanel({quotes}:{quotes:MarketplaceQuote[]}){
               </a>
               <div className="mt-1 text-[10px] text-muted-foreground">App ID {game.appid} · {game.discountPercent>0?"sleva "+game.discountPercent+" %":"bez slevy"}</div>
             </td>
-            <td className="whitespace-nowrap px-3 py-3 text-right font-semibold">{game.currency==="EUR"?money(game.priceFinal):"Cena nedostupná"}</td>
+            <td className="whitespace-nowrap px-3 py-3 text-right font-semibold"><PriceDisplay cents={game.priceFinal} currency={game.currency} fallbackText="Cena nedostupná" /></td>
             {PROVIDERS.map(p=>{
               const quote=quotes.find(q=>q.appid===game.appid && q.provider===p)
               return <td className="whitespace-nowrap px-3 py-3 text-right" key={p}>
                 {quote?
-                  <div><span className="font-semibold text-primary">{money(quote.priceCents)}</span>
+                  <div><span className="font-semibold text-primary"><PriceDisplay cents={quote.priceCents} currency={quote.currency} /></span>
                     <div className="mt-1 text-[10px] text-muted-foreground">{quote.region} · ověřený Steam klíč</div>
                     {quote.productUrl?<a target="_blank" rel="noopener noreferrer" href={quote.productUrl} className="text-[10px] text-primary hover:underline">Otevřít nabídku</a>:null}
                   </div>

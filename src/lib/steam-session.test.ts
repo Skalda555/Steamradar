@@ -1,5 +1,5 @@
 import {beforeEach,afterEach,describe,expect,it} from "vitest"
-import {getSteamToken,clearSteamToken,STEAM_SESSION_KEY,steamLoginUrl} from "./steam-session"
+import {getSteamToken,clearSteamToken,STEAM_SESSION_KEY,steamLoginUrl,rememberSteamId,getRememberedSteamId,STEAM_ID_KEY} from "./steam-session"
 describe("Steam OpenID session shared by Radar and Wishlist",()=>{
  const original=window.location.href
  beforeEach(()=>{clearSteamToken();window.history.replaceState({},"","/osobni-radar")})
@@ -27,5 +27,20 @@ describe("Steam OpenID session shared by Radar and Wishlist",()=>{
    expect(wishlist.pathname).toBe("/steam/login")
    expect(wishlist.searchParams.get("next")).toBe("wishlist")
    expect(steamLoginUrl("radar")).not.toContain("convex")
+ })
+ it("remembers a verified account identifier without treating it as a login",()=>{
+   const originalStorage=Object.getOwnPropertyDescriptor(window,"localStorage")
+   const values=new Map<string,string>()
+   Object.defineProperty(window,"localStorage",{configurable:true,value:{setItem:(key:string,value:string)=>values.set(key,value),getItem:(key:string)=>values.get(key)??null}})
+   try {
+     rememberSteamId("76561198000000001")
+     clearSteamToken()
+     expect(getRememberedSteamId()).toBe("76561198000000001")
+     expect(getSteamToken()).toBeNull()
+     rememberSteamId("invalid")
+     expect(values.get(STEAM_ID_KEY)).toBe("76561198000000001")
+   } finally {
+     if(originalStorage)Object.defineProperty(window,"localStorage",originalStorage)
+   }
  })
 })

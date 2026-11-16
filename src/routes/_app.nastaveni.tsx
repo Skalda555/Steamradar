@@ -172,6 +172,7 @@ function SettingsPage() {
         />
 
         <h2 className="font-display text-sm font-semibold">Silné negativní preference</h2>
+        <p className="text-[11px] text-muted-foreground">Osobní radar skryje hry s odpovídajícími tagy nebo žánry; v ostatních přehledech tyto preference snižují shodu.</p>
         <PreferenceChips
           options={STRONG_NEGATIVES}
           selected={state.profile.strongNegatives}

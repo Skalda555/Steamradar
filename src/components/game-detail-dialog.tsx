@@ -3,7 +3,8 @@ import { ExternalLink, Heart, Info, Loader2, ThumbsUp, X, EyeOff } from "lucide-
 import {PriceHistoryPanel} from "./price-history-panel"
 import {GGDealsPricePanel} from "./ggdeals-price-panel"
 import {useUserData} from "../lib/user-store"
-import { formatDateTime, formatNumber, formatPlatforms, formatPrice } from "../lib/format"
+import { formatDateTime, formatNumber, formatPlatforms } from "../lib/format"
+import { PriceDisplay } from "./price-display"
 import type { MatchResult } from "../lib/match"
 import type { Game } from "../lib/types"
 import { cn } from "../lib/utils"
@@ -161,16 +162,14 @@ export function GameDetailDialog({
           <div className="space-y-4">
             <div className="rounded-lg border border-border bg-panel p-3">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="numeric text-2xl font-semibold text-primary">
-                  {formatPrice(game.priceFinal, game.currency, game.priceFinalText)}
-                </span>
+                <PriceDisplay cents={game.priceFinal} currency={game.currency} fallbackText={game.priceFinalText} className="numeric text-2xl font-semibold text-primary" />
                 <span className="numeric rounded bg-primary/15 px-1.5 py-0.5 text-xs font-bold text-primary">
                   −{game.discountPercent} %
                 </span>
               </div>
-              {game.priceInitialText ? (
+              {game.priceInitial !== null || game.priceInitialText ? (
                 <div className="numeric mt-0.5 text-xs text-muted-foreground line-through">
-                  Původně {game.priceInitialText}
+                  Původně <PriceDisplay cents={game.priceInitial} currency={game.currency} fallbackText={game.priceInitialText} />
                 </div>
               ) : null}
               <div className="mt-1 text-[11px] text-muted-foreground">

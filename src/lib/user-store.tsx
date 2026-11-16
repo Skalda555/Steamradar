@@ -38,8 +38,16 @@ function mergeState(value: unknown): UserState {
       minMatch:Math.min(100,Math.max(0,Number(partial.radar?.minMatch??80))),
       minReviewPercent:Math.min(100,Math.max(0,Number(partial.radar?.minReviewPercent??80))),
       minDiscount:Math.min(100,Math.max(0,Number(partial.radar?.minDiscount??50))),
+      releaseYearFrom:Number.isInteger(partial.radar?.releaseYearFrom)&&partial.radar!.releaseYearFrom!>=1900&&partial.radar!.releaseYearFrom!<=2100?partial.radar!.releaseYearFrom:null,
+      releaseYearTo:Number.isInteger(partial.radar?.releaseYearTo)&&partial.radar!.releaseYearTo!>=1900&&partial.radar!.releaseYearTo!<=2100?partial.radar!.releaseYearTo:null,
       lastCheckedAt:Number.isFinite(partial.radar?.lastCheckedAt)?Math.max(0,Number(partial.radar!.lastCheckedAt)):0},
-    profile: { ...DEFAULT_PROFILE, ...(partial.profile ?? {}) },
+    profile: {
+      ...DEFAULT_PROFILE,
+      ...(partial.profile ?? {}),
+      // The user requested Classic as a strong negative preference. Add it to
+      // already-saved browser profiles as well as to the default profile.
+      strongNegatives: [...new Set([...(partial.profile?.strongNegatives ?? DEFAULT_PROFILE.strongNegatives), "classic", "racing", "sports"])],
+    },
     filters: {
       ...DEFAULT_FILTERS,
       ...(partial.filters ?? {}),

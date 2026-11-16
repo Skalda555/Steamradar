@@ -56,3 +56,22 @@ test("Steam callback verifies OpenID and returns the signed session in a URL fra
   const token = new URLSearchParams(target.hash.slice(1)).get("steam_session")
   assert.equal(readSession(token, env), steamId)
 })
+
+test("fixed Steam account is available without OpenID and loads its public library", async () => {
+  const fixedId = "76561197990488044"
+  const me = await handleSteamAuth(new Request("https://api.example/steam/me"), { env })
+  assert.equal(me.status, 200)
+  assert.deepEqual(await me.json(), { steamId: fixedId, fixed: true })
+
+  let requestedUrl
+  const owned = await handleSteamAuth(new Request("https://api.example/steam/owned"), {
+    env: { ...env, STEAM_WEB_API_KEY: "test-key" },
+    fetchImpl: async (url) => {
+      requestedUrl = new URL(url)
+      return Response.json({ response: { game_count: 1, games: [{ appid: 13260, playtime_forever: 12 }] } })
+    },
+  })
+  assert.equal(owned.status, 200)
+  assert.equal(requestedUrl.searchParams.get("steamid"), fixedId)
+  assert.deepEqual((await owned.json()).games, [{ appid: 13260, playtimeMinutes: 12 }])
+})

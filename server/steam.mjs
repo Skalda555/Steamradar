@@ -139,6 +139,14 @@ export function createSteamClient({ onRequest = () => {}, gapMs = 1000, fetchImp
         rows: parseSalePage(payload.results_html ?? ""),
       }
     },
+    async fetchRadarPage(start, count) {
+      const url = `${SEARCH_URL}?query&start=${start}&count=${count}&infinite=1&cc=cz&l=english&category1=998`
+      const payload = await requestJson(url)
+      return {
+        totalCount: Number.isSafeInteger(payload.total_count) ? payload.total_count : null,
+        rows: parseSalePage(payload.results_html ?? ""),
+      }
+    },
     async fetchMetadata(appids) {
       if (!appids.length) return []
       const input = {

@@ -6,6 +6,7 @@ import { join } from "node:path"
 import test from "node:test"
 import { createApiServer } from "./api.mjs"
 import { createCatalogStore, openCatalogDatabase } from "./db.mjs"
+import { resetExchangeRateCache } from "./exchange-rates.mjs"
 
 const sampleGames = [
   { appid: 100, name: "Alpha Tactics", headerImage: null, steamUrl: "https://store.steampowered.com/app/100/", currency: "EUR", priceInitial: 2000, priceFinal: 1000, discountPercent: 50, reviewPercent: 90, reviewCount: 500, releaseYear: 2024, platforms: ["win"], genres: ["strategy"], tags: ["Turn-Based Tactics"], appType: "game", isFree: false, categories: [] },
@@ -26,21 +27,27 @@ async function waitForIdle(baseUrl) {
 
 async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit, saleDelayMs = 0, ggDealsLookup,
   fetchSteamAppDetails, metacriticGapMs, metacriticEligibleAppid = null, metacriticAutoRefresh = false,
-  importToken: token = "test-import-token-that-is-long-enough-for-production-validation" } = {}) {
+  fetchImpl, metadataCalls, radarFails=false, importToken: token = "test-import-token-that-is-long-enough-for-production-validation" } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "steamradar-api-"))
   let fail = failAtOffset
   const steam = {
+    async fetchRadarPage(start, count) {
+      if(radarFails)throw new Error("Steam unavailable")
+      const rows = [{...sampleGames[0], discountPercent:0}, {...sampleGames[1], discountPercent:0}, sampleGames[2]]
+      return { totalCount: rows.length, rows: rows.slice(start, start + count) }
+    },
     async fetchSalePage(start, count) {
       if (saleDelayMs) await new Promise((resolve) => setTimeout(resolve, saleDelayMs))
       if (start === fail) throw new Error("upstream unavailable")
       return { totalCount: saleRows.length, rows: saleRows.slice(start, start + count) }
     },
     async fetchMetadata(appids) {
+      metadataCalls?.push([...appids])
       return appids.map((appid) => ({ appid, appType: appid === 101 ? "dlc" : "game", tags: [], steamTagWeights: [], reviewPercent: null, reviewCount: appid === metacriticEligibleAppid ? 2000 : null }))
     },
     async fetchTagDictionary() { return [{ tagid: 1, english_name: "Strategy" }] },
   }
-  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 }, ggDealsLookup, fetchSteamAppDetails, metacriticGapMs, metacriticAutoRefresh })
+  const server = createApiServer({ dbPath: join(directory, "catalog.sqlite"), steam, importToken: token, pageSize: 2, requestGapMs: 0, autoRefresh, rateLimit: rateLimit ?? { limit: 100, windowMs: 1000 }, ggDealsLookup, fetchSteamAppDetails, metacriticGapMs, metacriticAutoRefresh, fetchImpl })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const address = server.address()
@@ -52,6 +59,50 @@ async function withApi(t, { failAtOffset = null, autoRefresh = false, rateLimit,
   })
   return { baseUrl, token, setFailure(offset) { fail = offset } }
 }
+
+test("radar scan reuses stored metadata when checking for new games", async (t) => {
+  const calls=[]
+  const api=await withApi(t,{metadataCalls:calls})
+  const first=await fetch(`${api.baseUrl}/api/radar/scan/step`,{method:"POST"}).then(response=>response.json())
+  assert.equal(first.scan.complete,true)
+  assert.deepEqual(calls,[[100,101]])
+  const cached=await fetch(`${api.baseUrl}/api/radar/cache?offset=0`).then(response=>response.json())
+  assert.equal(cached.total,1)
+  assert.equal(cached.items[0].appid,100)
+  assert.equal(cached.items[0].releaseYear,2024)
+  const restart=await fetch(`${api.baseUrl}/api/radar/scan/restart`,{method:"POST",headers:{Origin:api.baseUrl}})
+  assert.equal(restart.status,200)
+  const second=await fetch(`${api.baseUrl}/api/radar/scan/step`,{method:"POST"}).then(response=>response.json())
+  assert.equal(second.scan.complete,true)
+  assert.deepEqual(calls,[[100,101]])
+  const forbidden=await fetch(`${api.baseUrl}/api/radar/scan/restart`,{method:"POST",headers:{Origin:"https://example.com"}})
+  assert.equal(forbidden.status,403)
+})
+
+test("radar scan failures do not advance the stored checkpoint", async (t) => {
+  const api=await withApi(t,{radarFails:true})
+  const result=await fetch(`${api.baseUrl}/api/radar/scan/step`,{method:"POST"})
+  assert.equal(result.status,502)
+  const state=await fetch(`${api.baseUrl}/api/radar/cache`).then(response=>response.json())
+  assert.equal(state.scan.nextStart,0)
+  assert.equal(state.scan.complete,false)
+})
+
+test("radar page returns undiscounted games and leaves the sale catalog unchanged", async (t) => {
+  const api = await withApi(t)
+  await importFull(api.baseUrl, api.token)
+  const before = await fetch(`${api.baseUrl}/api/catalog?limit=10`).then(response => response.json())
+  const response = await fetch(`${api.baseUrl}/api/radar/steam-page?start=0`)
+  const page = await response.json()
+  assert.equal(response.status, 200)
+  assert.equal(page.total, 3)
+  assert.deepEqual(page.items.map(item => item.appid), [100])
+  assert.equal(page.items[0].discountPercent, 0)
+  const after = await fetch(`${api.baseUrl}/api/catalog?limit=10`).then(response => response.json())
+  assert.equal(after.total, before.total)
+  const invalid = await fetch(`${api.baseUrl}/api/radar/steam-page?start=1`)
+  assert.equal(invalid.status, 400)
+})
 
 async function importFull(baseUrl, token) {
   const response = await fetch(`${baseUrl}/api/import/full`, { method: "POST", headers: { "x-import-token": token } })
@@ -85,6 +136,24 @@ test("API can return the full catalog snapshot in one paged request", async (t) 
   const status = await fetch(`${api.baseUrl}/api/import/status`).then((response) => response.json())
   assert.equal(status.coverage.games, 2)
   assert.equal(status.coverage.matchMetadataGames, 2)
+})
+
+test("exchange-rate API serves the daily cached CNB rate", async (t) => {
+  resetExchangeRateCache()
+  let requests = 0
+  const api = await withApi(t, { fetchImpl: async () => {
+    requests++
+    return new Response('<kurzy datum="12.11.2026"><radek kod="EUR" mnozstvi="1" kurz="25,000"/></kurzy>')
+  } })
+  const health = await fetch(`${api.baseUrl}/health`).then(response => response.json())
+  assert.equal(health.apiVersion, 4)
+  const response = await fetch(`${api.baseUrl}/api/exchange-rates`)
+  const result = await response.json()
+  assert.equal(response.status, 200)
+  assert.equal(result.rates.EUR, 25)
+  assert.equal(result.rates.CZK, 1)
+  assert.equal(requests, 1)
+  resetExchangeRateCache()
 })
 
 test("catalog request enriches Metacritic from Steam appdetails and persists checked results", async (t) => {

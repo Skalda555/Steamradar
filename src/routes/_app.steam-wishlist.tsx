@@ -2,9 +2,9 @@ import { createFileRoute } from "@tanstack/react-router"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { ExternalLink, Heart, Loader2, LogIn, LogOut, RefreshCw, ShieldCheck } from "lucide-react"
 import {useCatalog} from "../lib/use-catalog"
-import { formatPrice } from "../lib/format"
+import { PriceDisplay } from "../components/price-display"
 import { filterSteamWishlist, sortSteamWishlist, STEAM_WISHLIST_SORT_OPTIONS, type SteamWishlistSort } from "../lib/steam-wishlist-sort"
-import {getSteamToken,clearSteamToken,steamLoginUrl} from "../lib/steam-session"
+import {getSteamToken,clearSteamToken,steamLoginUrl,rememberSteamId} from "../lib/steam-session"
 import {localApiJson} from "../lib/local-api"
 
 type SteamItem = {
@@ -14,6 +14,7 @@ type SteamItem = {
   image: string | null
   price: string | null
   priceCents?: number | null
+  currency?: string | null
   discountPercent: number | null
   steamUrl: string
 }
@@ -71,7 +72,7 @@ function SteamWishlistPage() {
       return () => { active = false }
     }
     void getJson<AccountResponse>("/steam/me")
-      .then(data => { if (active) setSteamId(data.steamId) })
+      .then(data => { if (active) { if(data.steamId) rememberSteamId(data.steamId); setSteamId(data.steamId) } })
       .catch(() => {
         if (active) {
           clearSteamToken()
@@ -200,9 +201,9 @@ function SteamWishlistPage() {
               {visibleItems.map(item => {
                 const cached = catalogById.get(item.appid)
                 const name = item.name || cached?.name || "Steam hra #" + item.appid
-                const price = item.price || (cached?.priceFinal != null
-                  ? formatPrice(cached.priceFinal, cached.currency, cached.priceFinalText)
-                  : null)
+                const priceCents = item.priceCents ?? cached?.priceFinal ?? null
+                const priceCurrency = item.currency ?? cached?.currency ?? null
+                const priceFallback = item.priceCents == null ? (item.price || cached?.priceFinalText) : null
                 const discount = item.discountPercent ?? cached?.discountPercent ?? null
                 return <article key={item.appid} data-testid="steam-wishlist-card"
                   className="overflow-hidden rounded-lg border border-border/80 bg-card">
@@ -219,7 +220,7 @@ function SteamWishlistPage() {
                   <div className="space-y-2 p-3">
                     <h2 className="font-display text-sm font-semibold">{name}</h2>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold">{price || "Cena nedostupná"}</span>
+                      <span className="text-sm font-semibold"><PriceDisplay cents={priceCents} currency={priceCurrency} fallbackText={priceFallback || "Cena nedostupná"} /></span>
                       {typeof discount === "number" && discount > 0 ?
                         <span className="rounded bg-primary px-2 py-1 text-xs font-bold text-primary-foreground">−{discount} %</span> : null}
                     </div>

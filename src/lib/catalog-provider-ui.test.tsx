@@ -57,9 +57,12 @@ const catalogRows = [
 const localStorageMock = { getItem: vi.fn<() => string | null>(() => null), setItem: vi.fn() }
 
 function CatalogScreen() {
-  const { games, gamesLoading, status, searchNow, syncNow } = useCatalog()
+  const { games, searchGames, searchedTerm, gamesLoading, status, searchNow, syncNow, mode } = useCatalog()
   const { state, setFilters } = useUserData()
-  const items = filterGames(games, state.filters, state.profile, state.watchlist)
+  const liveSearchActive = mode === "search" && searchedTerm?.toLowerCase() === state.filters.search.trim().toLowerCase()
+  const items = filterGames(liveSearchActive ? searchGames : games,
+    { ...state.filters, search: liveSearchActive ? "" : state.filters.search }, state.profile,
+    state.watchlist, Date.now(), [], Boolean(liveSearchActive))
   return <div>
     <form onSubmit={event => { event.preventDefault(); void searchNow(state.filters.search) }}>
       <input aria-label="Hledat v katalogu" value={state.filters.search}
@@ -84,8 +87,31 @@ describe("local catalog UI integration", () => {
       const url = String(input)
       if (url.includes("/api/import/status")) return new Response(JSON.stringify(catalogStatus), { status: 200 })
       if (url.includes("/api/catalog")) return new Response(JSON.stringify({ items: catalogRows, total: 3, page: 1, limit: 50000, catalog: catalogStatus }), { status: 200 })
+      if (url.includes("/api/steam/search")) {
+        const term = JSON.parse(String((vi.mocked(fetch).mock.calls.at(-1)?.[1] as RequestInit | undefined)?.body)).term as string
+        const isBaldurs = term.toLowerCase() === "baldurs"
+        const item = isBaldurs
+          ? { appid: 1086940, name: "Baldur's Gate 3", steamUrl: "https://store.steampowered.com/app/1086940/", priceInitial: 5999, priceFinal: 5999, currency: "EUR", discountPercent: 0, image: null }
+          : { appid: 100, name: "Alpha Tactics", steamUrl: "https://store.steampowered.com/app/100/", priceInitial: 2000, priceFinal: 1000, currency: "EUR", discountPercent: 50, image: null }
+        return new Response(JSON.stringify({ items: [item], term, searchedAt: Date.now() }), { status: 200 })
+      }
+      if (url.includes("/api/steam/detail")) return new Response(JSON.stringify({
+        appid: 1086940, fetchedAt: Date.now(),
+        details: { genreIds: ["3"], genres: [], genreLabels: [], categories: [], shortDescription: "Baldur details",
+          developers: [], publishers: [], appType: "game", isFree: false, releaseDateText: null, releaseYear: null,
+          platforms: ["win"], headerImage: null, currency: "EUR", priceInitial: 5999, priceFinal: 5999,
+          priceInitialText: null, priceFinalText: null, discountPercent: 0, metacriticScore: null },
+        spy: { tags: ["RPG", "Story Rich"], reviewPercent: 95, reviewCount: 1000 },
+      }), { status: 200 })
       throw new Error(`Unexpected request ${url}`)
     }))
+  })
+
+  it("restores the last complete SQLite snapshot when the app opens", async () => {
+    render(<UserDataProvider><CatalogProvider><DetailProvider><CatalogScreen/></DetailProvider></CatalogProvider></UserDataProvider>)
+
+    expect(await screen.findAllByTestId("game-card")).toHaveLength(2)
+    expect(vi.mocked(fetch).mock.calls.some(call => String(call[0]).includes("/api/catalog?limit=50000"))).toBe(true)
   })
 
   it("searches, filters, globally sorts the whole snapshot, and preserves wishlist actions", async () => {
@@ -125,6 +151,19 @@ describe("local catalog UI integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ověřit stav katalogu" }))
     expect(await screen.findByTestId("catalog-age")).toHaveTextContent("Katalog aktualizován")
     expect(screen.getByTestId("steam-count-note")).toHaveTextContent("2 her v lokálním katalogu")
+  })
+
+  it("uses Steam live search for full-price titles outside the discounted catalog", async () => {
+    render(<UserDataProvider><CatalogProvider><DetailProvider><CatalogScreen/></DetailProvider></CatalogProvider></UserDataProvider>)
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Hledat v katalogu" }), { target: { value: "baldurs" } })
+    fireEvent.click(screen.getByRole("button", { name: "Vyhledat" }))
+
+    expect(await screen.findByText("Baldur's Gate 3")).toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.some(call => String(call[0]).includes("/api/steam/search"))).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "Otevřít detail hry Baldur's Gate 3" }))
+    expect(await screen.findByTestId("game-detail")).toHaveTextContent("Baldur's Gate 3")
+    expect(await screen.findByText("Baldur details")).toBeInTheDocument()
   })
 
   it("clears a saved Metacritic threshold when the catalog has no Metacritic data", async () => {

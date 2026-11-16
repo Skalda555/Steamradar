@@ -34,6 +34,21 @@ const strongNegatives = {
   time_pressure: { tags: ["Time Attack", "Time Management"], genres: [] },
   forced_multiplayer: { tags: ["PvP", "Competitive", "Massively Multiplayer"], genres: ["mmo"] },
   extreme_grind: { tags: ["Grinding"], genres: [] },
+  card_games: { tags: ["Card Game", "Deckbuilding", "Card Battler"], genres: [] },
+  pixel_graphics: { tags: ["Pixel Graphics"], genres: [] },
+  board_games: { tags: ["Board Game", "Tabletop"], genres: [] },
+  roguelite: { tags: ["Roguelite"], genres: [] },
+  roguelike: { tags: ["Roguelike"], genres: [] },
+  casual: { tags: ["Casual"], genres: ["casual"] },
+  two_dimensional: { tags: ["2D"], genres: [] },
+  anime: { tags: ["Anime"], genres: [] },
+  family_friendly: { tags: ["Family Friendly"], genres: [] },
+  relaxing: { tags: ["Relaxing", "Cozy"], genres: [] },
+  dialogue_focused: { tags: ["Dialogue", "Conversation", "Interactive Fiction"], genres: [] },
+  psychological_horror: { tags: ["Psychological Horror"], genres: [] },
+  walking_simulator: { tags: ["Walking Simulator"], genres: [] },
+  puzzle_games: { tags: ["Puzzle", "Logic"], genres: [] },
+  retro: { tags: ["Retro"], genres: [] },
 }
 
 const moderateNegatives = {

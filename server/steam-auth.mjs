@@ -7,6 +7,9 @@ const STEAM_ID = /^https?:\/\/steamcommunity\.com\/openid\/id\/(7656119\d{10})$/
 const COOKIE = "steamradar_openid_state"
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000
 const MAX_WISHLIST_ITEMS = 150
+const DEFAULT_STEAM_ID = "76561197990488044"
+const configuredSteamId = (env) => /^7656119\d{10}$/.test(env.STEAMRADAR_STEAM_ID ?? "")
+  ? env.STEAMRADAR_STEAM_ID : DEFAULT_STEAM_ID
 
 export async function handleSteamAuth(request, { fetchImpl = fetch, env = process.env, now = Date.now } = {}) {
   const url = new URL(request.url)
@@ -91,8 +94,9 @@ export async function handleSteamAuth(request, { fetchImpl = fetch, env = proces
   }
 
   if (url.pathname === "/steam/me" && request.method === "GET") {
-    const steamId = readSession(bearerToken(request), env, now())
-    return json(steamId ? { steamId } : { error: "Steam relace vypršela. Přihlaste se znovu." }, steamId ? 200 : 401, headers)
+    const sessionSteamId = readSession(bearerToken(request), env, now())
+    const steamId = sessionSteamId ?? configuredSteamId(env)
+    return json({ steamId, fixed: !sessionSteamId }, 200, headers)
   }
 
   if (url.pathname === "/steam/wishlist" && request.method === "GET") {
@@ -119,8 +123,7 @@ export async function handleSteamAuth(request, { fetchImpl = fetch, env = proces
   }
 
   if (url.pathname === "/steam/owned" && request.method === "GET") {
-    const steamId = readSession(bearerToken(request), env, now())
-    if (!steamId) return json({ error: "Přihlaste se přes Steam." }, 401, headers)
+    const steamId = readSession(bearerToken(request), env, now()) ?? configuredSteamId(env)
     const key = env.STEAM_WEB_API_KEY
     if (!key) return json({ error: "Import knihovny čeká na serverový Steam Web API klíč. Ruční zadání zůstává dostupné." }, 503, headers)
     try {

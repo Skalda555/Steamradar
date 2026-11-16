@@ -72,6 +72,22 @@ describe("scoreGame", () => {
     )
   })
 
+  it.each([
+    ["card_games", "Card Game"], ["card_games", "Deckbuilding"], ["pixel_graphics", "Pixel Graphics"],
+    ["board_games", "Board Game"], ["board_games", "Tabletop"], ["roguelite", "Roguelite"], ["roguelike", "Roguelike"],
+    ["casual", "Casual"], ["two_dimensional", "2D"], ["anime", "Anime"],
+    ["family_friendly", "Family Friendly"], ["relaxing", "Relaxing"], ["relaxing", "Cozy"],
+    ["dialogue_focused", "Dialogue"], ["dialogue_focused", "Conversation"], ["psychological_horror", "Psychological Horror"], ["walking_simulator", "Walking Simulator"],
+    ["puzzle_games", "Puzzle"], ["puzzle_games", "Logic"],
+    ["retro", "Retro"],
+  ])("reduces the match score for %s when the game has tag %s", (preference, tag) => {
+    const game = makeGame({ tags: ["Tactical RPG", tag] })
+    const profile = { ...DEFAULT_PROFILE, strongNegatives: [], moderateNegatives: [] }
+    const result = scoreGame(game, { ...profile, strongNegatives: [preference] })
+    expect(result.score!).toBeLessThan(scoreGame(game, profile).score!)
+    expect(result.drawbacks.length).toBeGreaterThan(0)
+  })
+
   it("marks missing metadata as low confidence instead of a negative", () => {
     const bare = makeGame({ tags: [], genres: [], reviewPercent: null, shortDescription: null })
     const result = scoreGame(bare, DEFAULT_PROFILE)

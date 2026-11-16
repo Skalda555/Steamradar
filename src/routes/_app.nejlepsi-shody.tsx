@@ -25,22 +25,24 @@ export const Route = createFileRoute("/_app/nejlepsi-shody")({
 const MIN_SCORE_OPTIONS = [0, 40, 55, 70, 80];
 
 function BestMatchesPage() {
-  const { games, gamesLoading, mode } = useCatalog();
+  const { games, searchGames, searchedTerm, gamesLoading, mode } = useCatalog();
   const { state } = useUserData();
+  const searchTerm = state.filters.search.trim();
+  const liveSearchActive = mode === "search" && searchedTerm?.toLocaleLowerCase() === searchTerm.toLocaleLowerCase();
+  const visibleGames = liveSearchActive ? searchGames : games;
   const [minScore, setMinScore] = useState(55);
   const [showFilters, setShowFilters] = useState(false);
 
   const ranked = useMemo(() => {
     // Shared sidebar filters apply here too; the page-specific match threshold
     // is additive, while ranking remains based on personal match score.
-    return filterGames(games, {
+    return filterGames(visibleGames, {
       ...state.filters,
-      // Titles are already searched remotely (including punctuation/diacritics).
-      search: mode==="search"?"":state.filters.search,
+      search: liveSearchActive ? "" : state.filters.search,
       sort: "match",
       minMatch: Math.max(minScore, state.filters.minMatch),
-    }, state.profile, state.watchlist,Date.now(),[...state.dislikedAppids,...state.ownedGames.map(g=>g.appid)],mode==="search");
-  }, [games, state.filters, state.profile, state.watchlist, state.dislikedAppids,state.ownedGames,minScore,mode]);
+    }, state.profile, state.watchlist,Date.now(),[...state.dislikedAppids,...state.ownedGames.map(g=>g.appid)],Boolean(liveSearchActive));
+  }, [visibleGames, state.filters, state.profile, state.watchlist, state.dislikedAppids,state.ownedGames,minScore,liveSearchActive]);
 
   return (
     <div className="space-y-5">

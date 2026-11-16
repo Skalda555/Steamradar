@@ -12,6 +12,7 @@ function normalize(value: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
 }
 
 function hasTag(game: Game, tag: string): boolean {

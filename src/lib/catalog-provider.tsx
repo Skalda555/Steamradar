@@ -20,6 +20,8 @@ type CatalogContextValue = {
   nextDealsStart: number | null
   steamTotalCount: number | null
   searchNow: (term: string) => Promise<void>
+  searchGames: Game[]
+  searchedTerm: string | null
   enrichGame: (appid: number) => Promise<void>
   refreshWatchlist: (items: { appid: number; name: string }[]) => Promise<number>
   watchlistGames: Game[]
@@ -43,6 +45,8 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
   const [watchlistLoading, setWatchlistLoading] = useState(false)
   const [games, setGames] = useState<Game[]>([])
   const [mode, setMode] = useState<LiveMode>("idle")
+  const [searchGames, setSearchGames] = useState<Game[]>([])
+  const [searchedTerm, setSearchedTerm] = useState<string | null>(null)
   const [fetchedAt, setFetchedAt] = useState<number | null>(null)
   const [status, setStatus] = useState<SyncStatus>(() => mapCatalogStatus({ state: "empty", stale: true }))
   const [statusLoading, setStatusLoading] = useState(true)
@@ -51,6 +55,7 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
   const loaded = useRef(false)
   const loadRequest = useRef<Promise<CatalogApiStatus> | null>(null)
   const refreshMonitor = useRef(false)
+  const searchRequest = useRef(0)
 
   const baseGames = useMemo(() => excludeDlc(games), [games])
   const discoveryGames = useMemo(() => eligibleDeals(baseGames), [baseGames])
@@ -143,18 +148,19 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true
-    void readStatus().then(raw => {
-      if (active) {
-        updateStatus(raw)
-        if (raw.running) void watchRefresh()
-      }
+    setBusy(true)
+    void fetchSnapshot().then(raw => {
+      if (active && raw.stale && raw.running) void watchRefresh()
     }).catch(error => {
-      if (active) setSyncError(error instanceof Error ? error.message : "Lokální API není dostupné.")
+      if (active) setSyncError(error instanceof Error ? error.message : "Lokální katalog není dostupný.")
     }).finally(() => {
-      if (active) setStatusLoading(false)
+      if (active) {
+        setBusy(false)
+        setStatusLoading(false)
+      }
     })
     return () => { active = false }
-  }, [readStatus, updateStatus, watchRefresh])
+  }, [fetchSnapshot, watchRefresh])
 
   const searchNow = useCallback(async (term: string) => {
     const clean = term.trim()
@@ -163,8 +169,27 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
       return
     }
     setMode("search")
-    try { await loadCatalog() } catch { /* the existing snapshot remains visible if the refresh failed */ }
-  }, [loadCatalog])
+    setBusy(true)
+    setSyncError(null)
+    const requestId = ++searchRequest.current
+    try {
+      const result = await localApiPost<{ items: Parameters<typeof fromStoreResult>[0][]; searchedAt: number }>(
+        "/api/steam/search", { term: clean },
+      )
+      if (requestId === searchRequest.current) {
+        setSearchGames(result.items.map(item => fromStoreResult(item, result.searchedAt)))
+        setSearchedTerm(clean)
+      }
+    } catch (error) {
+      if (requestId === searchRequest.current) {
+        setSearchGames([])
+        setSearchedTerm(clean)
+        setSyncError(error instanceof Error ? error.message : "Vyhledávání ve Steamu není dostupné.")
+      }
+    } finally {
+      if (requestId === searchRequest.current) setBusy(false)
+    }
+  }, [])
 
   const syncNow = useCallback(async () => {
     setMode("deals")
@@ -226,6 +251,8 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     nextDealsStart: null,
     steamTotalCount: status.totalAvailable ?? null,
     searchNow,
+    searchGames,
+    searchedTerm,
     enrichGame,
     refreshWatchlist,
     watchlistGames,
@@ -235,7 +262,7 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     syncing: busy,
     syncError,
   }), [baseGames, discoveryGames, busy, status, statusLoading, syncNow, loadMoreDeals, searchNow,
-    enrichGame, refreshWatchlist, watchlistGames, watchlistLoading, mode, fetchedAt, syncError])
+    enrichGame, refreshWatchlist, watchlistGames, watchlistLoading, mode, searchGames, searchedTerm, fetchedAt, syncError])
   return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>
 }
 
@@ -259,6 +286,8 @@ export function useCatalog({ includeLowReview = false, includeWatchlist = false 
     nextDealsStart: context.nextDealsStart,
     steamTotalCount: context.steamTotalCount,
     searchNow: context.searchNow,
+    searchGames: context.searchGames,
+    searchedTerm: context.searchedTerm,
     mode: context.mode,
     fetchedAt: context.fetchedAt,
     refreshWatchlist: context.refreshWatchlist,

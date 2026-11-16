@@ -1,6 +1,7 @@
 import { ExternalLink, Heart, ThumbsUp, EyeOff } from "lucide-react"
 import type { MatchResult } from "../lib/match"
-import { formatNumber, formatPrice } from "../lib/format"
+import { formatNumber } from "../lib/format"
+import { PriceDisplay } from "./price-display"
 import type { Game } from "../lib/types"
 import { useUserData } from "../lib/user-store"
 import { cn } from "../lib/utils"
@@ -133,13 +134,13 @@ export function GameCard({ game, match, watched, view, onOpen, onToggleWatch }: 
         </div>
 
         <div className="mt-auto flex items-end justify-between gap-2 pt-1">
-          <div className="leading-tight">
+          <div className="w-28 shrink-0 text-left leading-tight">
             <div className="numeric text-sm font-semibold text-foreground">
-              {formatPrice(game.priceFinal, game.currency, game.priceFinalText)}
+              <PriceDisplay cents={game.priceFinal} currency={game.currency} className="w-full items-start text-left numeric text-sm font-semibold text-foreground" fallbackText={game.priceFinalText} />
             </div>
-            {game.priceInitialText ? (
+            {game.priceInitial !== null || game.priceInitialText ? (
               <div className="numeric text-[11px] text-muted-foreground line-through">
-                {game.priceInitialText}
+                <PriceDisplay cents={game.priceInitial} currency={game.currency} className="w-full items-start text-left" fallbackText={game.priceInitialText} />
               </div>
             ) : null}
           </div>

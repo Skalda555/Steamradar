@@ -117,7 +117,7 @@ export function GameResults({
               match={match}
               watched={watched.has(game.appid)}
               view={view}
-              onOpen={() => openGame(game.appid)}
+              onOpen={() => openGame(game)}
               onToggleWatch={() =>
                 toggleWatchlist({
                   appid: game.appid,

@@ -1,6 +1,7 @@
 import {useEffect,useRef} from "react"
 import {ExternalLink,X} from "lucide-react"
 import {GGDealsPricePanel} from "./ggdeals-price-panel"
+import {PriceDisplay} from "./price-display"
 
 export type ComparedGame={
   appid:number
@@ -23,11 +24,6 @@ export function GGDealsCompareDialog({game,onClose}:{game:ComparedGame|null;onCl
     }
   },[game,onClose])
   if(!game)return null
-  let steamPrice="Cena nezjištěna"
-  if(game.priceFinal!==null&&game.currency){
-    try{steamPrice=new Intl.NumberFormat("cs-CZ",{style:"currency",currency:game.currency}).format(game.priceFinal/100)}
-    catch{steamPrice=(game.priceFinal/100).toFixed(2)+" "+game.currency}
-  }
   return <div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-background/85 p-3 backdrop-blur-sm sm:p-6"
     role="presentation" onMouseDown={event=>{if(event.currentTarget===event.target)onClose()}}
     data-testid="ggdeals-compare-overlay">
@@ -37,7 +33,7 @@ export function GGDealsCompareDialog({game,onClose}:{game:ComparedGame|null;onCl
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-primary">Porovnání cen</p>
           <h2 id="compare-game-title" className="mt-1 font-display text-lg font-bold">{game.name}</h2>
-          <p className="mt-2 text-sm text-muted-foreground">Steam: <strong className="text-foreground">{steamPrice}</strong></p>
+          <p className="mt-2 text-sm text-muted-foreground">Steam: <strong className="text-foreground"><PriceDisplay cents={game.priceFinal} currency={game.currency} fallbackText="Cena nezjištěna" /></strong></p>
         </div>
         <button ref={closeButton} type="button" onClick={onClose} aria-label="Zavřít porovnání cen"
           data-testid="ggdeals-close-dialog"

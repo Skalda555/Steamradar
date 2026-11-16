@@ -158,6 +158,9 @@ export function steamWishlistEntry(appid, priority, item) {
   const option = item?.best_purchase_option
   const raw = option?.final_price_in_cents
   const priceCents = raw != null && /^\d{1,8}$/.test(String(raw)) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null
+  const formattedPrice = option?.formatted_final_price || null
+  const currency = /Kč|CZK/i.test(formattedPrice ?? "") ? "CZK"
+    : /€|\bEUR\b/i.test(formattedPrice ?? "") ? "EUR" : null
   const assets = item?.assets
   let image = null
   if (typeof assets?.asset_url_format === "string") {
@@ -166,7 +169,7 @@ export function steamWishlistEntry(appid, priority, item) {
     if (/^steam\/apps\/\d+\//.test(path)) image = `https://shared.fastly.steamstatic.com/store_item_assets/${path}`
   }
   return { appid, priority: priority ?? null, name: item?.name || null, image,
-    price: option?.formatted_final_price || null, priceCents,
+    price: formattedPrice, priceCents, currency,
     discountPercent: typeof option?.discount_pct === "number" ? clamp(option.discount_pct, 0, 100) : null,
     steamUrl: `https://store.steampowered.com/app/${appid}/` }
 }

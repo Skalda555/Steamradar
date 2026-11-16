@@ -162,6 +162,9 @@ export type NegativeOption = {
 
 export const STRONG_NEGATIVES: NegativeOption[] = [
   { key: "soulslike", label: "Soulslike hratelnost", tags: ["Souls-like"], genres: ["soulslike"] },
+  { key: "classic", label: "Klasické hry", tags: ["Classic"], genres: [] },
+  { key: "racing", label: "Závodní hry", tags: ["Racing"], genres: ["racing"] },
+  { key: "sports", label: "Sportovní hry", tags: ["Sports"], genres: ["sports"] },
   {
     key: "punishing_difficulty",
     label: "Trestající obtížnost",
@@ -181,6 +184,21 @@ export const STRONG_NEGATIVES: NegativeOption[] = [
     genres: ["mmo"],
   },
   { key: "extreme_grind", label: "Extrémní grinding", tags: ["Grinding"], genres: [] },
+  { key: "card_games", label: "Karetní hry", tags: ["Card Game", "Deckbuilding", "Card Battler"], genres: [] },
+  { key: "pixel_graphics", label: "Pixelové hry", tags: ["Pixel Graphics"], genres: [] },
+  { key: "board_games", label: "Stolní hry", tags: ["Board Game", "Tabletop"], genres: [] },
+  { key: "roguelite", label: "Roguelite", tags: ["Roguelite"], genres: [] },
+  { key: "roguelike", label: "Roguelike", tags: ["Roguelike"], genres: [] },
+  { key: "casual", label: "Nenáročné", tags: ["Casual"], genres: ["casual"] },
+  { key: "two_dimensional", label: "2D", tags: ["2D"], genres: [] },
+  { key: "anime", label: "Anime", tags: ["Anime"], genres: [] },
+  { key: "family_friendly", label: "Pro celou rodinu", tags: ["Family Friendly"], genres: [] },
+  { key: "relaxing", label: "Pohodové", tags: ["Relaxing", "Cozy"], genres: [] },
+  { key: "dialogue_focused", label: "S důrazem na dialogy", tags: ["Dialogue", "Conversation", "Interactive Fiction"], genres: [] },
+  { key: "psychological_horror", label: "Psychologické horory", tags: ["Psychological Horror"], genres: [] },
+  { key: "walking_simulator", label: "Simulátory chůze", tags: ["Walking Simulator"], genres: [] },
+  { key: "puzzle_games", label: "Logické hry", tags: ["Puzzle", "Logic"], genres: [] },
+  { key: "retro", label: "Retro", tags: ["Retro"], genres: [] },
 ]
 
 export const MODERATE_NEGATIVES: NegativeOption[] = [
@@ -234,6 +252,9 @@ export const DEFAULT_PROFILE: Profile = {
   ],
   strongNegatives: [
     "soulslike",
+    "classic",
+    "racing",
+    "sports",
     "punishing_difficulty",
     "time_pressure",
     "forced_multiplayer",

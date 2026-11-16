@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { lookupGGDeals, parseGGDealsPrices } from "./ggdeals.mjs"
+import { configuredGGDealsApiKey, lookupGGDeals, parseGGDealsPrices } from "./ggdeals.mjs"
 
 const payload = { success: true, data: { "100": { title: "A Game", url: "https://gg.deals/game/a-game/", prices: {
   currency: "EUR", currentRetail: "12.34", currentKeyshops: "8.5", historicalRetail: "4", historicalKeyshops: null,
@@ -19,6 +19,12 @@ test("GG.deals lookup sends its key only to the provider and parses explicit cur
   assert.deepEqual(result.price, { appid: 100, title: "A Game", url: "https://gg.deals/game/a-game/", currency: "EUR",
     currentRetailCents: 1234, currentKeyshopsCents: 850, historicalRetailCents: 400, historicalKeyshopsCents: null })
   assert.equal(JSON.stringify(result).includes("server-secret"), false)
+})
+
+test("GG.deals accepts the configured legacy environment name and prefers the canonical name", () => {
+  assert.equal(configuredGGDealsApiKey({ GGDEALS_API: "legacy-secret" }), "legacy-secret")
+  assert.equal(configuredGGDealsApiKey({ GGDEALS_API_KEY: "canonical-secret", GGDEALS_API: "legacy-secret" }), "canonical-secret")
+  assert.equal(configuredGGDealsApiKey({ GGDEALS_API_KEY: "  ", GGDEALS_API: "legacy-secret" }), "legacy-secret")
 })
 
 test("GG.deals missing credentials and provider failures return safe messages", async () => {

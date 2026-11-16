@@ -33,23 +33,23 @@ export const Route = createFileRoute("/_app/")({
 
 function DiscoverPage() {
   const navigate=useNavigate();
-  const { games, gamesLoading, status, searchNow, syncNow, syncing, syncError, mode, steamTotalCount } = useCatalog();
+  const { games, searchGames, searchedTerm, gamesLoading, status, searchNow, syncNow, syncing, syncError, mode, steamTotalCount } = useCatalog();
   const { state, setFilters } = useUserData();
   const [showFilters, setShowFilters] = useState(false);
   const [showAllResults, setShowAllResults] = useState(false);
   const searchTerm = state.filters.search.trim();
-  // Catalog results come from the local SQLite snapshot, not from browser-side scraping.
-  const searchedGames = games;
+  const liveSearchActive = mode === "search" && searchedTerm?.toLocaleLowerCase() === searchTerm.toLocaleLowerCase();
+  const searchedGames = liveSearchActive ? searchGames : games;
 
   const ignoredIds = useMemo(()=>[...state.dislikedAppids,...state.ownedGames.map(g=>g.appid)], [state.dislikedAppids,state.ownedGames]);
   const scored = useMemo<ScoredGame[]>(
-    () => games.filter(game=>!ignoredIds.includes(game.appid)).map(game => ({ game, match: scoreGame(game, state.profile) })),
-    [games, state.profile, ignoredIds],
+    () => searchedGames.filter(game=>!ignoredIds.includes(game.appid)).map(game => ({ game, match: scoreGame(game, state.profile) })),
+    [searchedGames, state.profile, ignoredIds],
   );
 
   const filtered = useMemo(
-    () => filterGames(searchedGames, {...state.filters,search:""}, state.profile, state.watchlist, Date.now(), ignoredIds, mode==="search"),
-    [searchedGames, state.filters, state.profile, state.watchlist, ignoredIds],
+    () => filterGames(searchedGames, {...state.filters,search:liveSearchActive?"":state.filters.search}, state.profile, state.watchlist, Date.now(), ignoredIds, Boolean(liveSearchActive)),
+    [searchedGames, state.filters, state.profile, state.watchlist, ignoredIds, liveSearchActive],
   );
 
   const filtersActive = activeFilterCount(state.filters) > 0;

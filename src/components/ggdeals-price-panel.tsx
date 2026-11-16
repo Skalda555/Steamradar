@@ -2,11 +2,7 @@ import {useEffect,useRef,useState} from "react"
 import {ExternalLink,Loader2,Tag} from "lucide-react"
 import {localApiPost} from "../lib/local-api"
 import type {GGDealsLookupResult,GGDealsPrice} from "../lib/ggdeals"
-function money(value:number|null,currency:string):string{
-  if(value===null)return "Nedostupná"
-  try{return new Intl.NumberFormat("cs-CZ",{style:"currency",currency}).format(value/100)}
-  catch{return (value/100).toFixed(2)+" "+currency}
-}
+import {PriceDisplay} from "./price-display"
 export function GGDealsPricePanel({
   appid,steamPriceCents=null,steamCurrency=null,autoLoad=false,
 }:{
@@ -63,25 +59,25 @@ export function GGDealsPricePanel({
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="rounded-md border border-border bg-background/50 p-3">
           <div className="text-[11px] text-muted-foreground">Nejnižší cena · oficiální obchody</div>
-          <div className="numeric mt-1 text-lg font-semibold">{money(prices.currentRetailCents,prices.currency)}</div>
+          <PriceDisplay cents={prices.currentRetailCents} currency={prices.currency} fallbackText="Nedostupná" className="numeric mt-1 text-lg font-semibold" />
           <div className="mt-1 text-[11px] text-muted-foreground">
-            Historické minimum: {money(prices.historicalRetailCents,prices.currency)}
+            Historické minimum: <PriceDisplay cents={prices.historicalRetailCents} currency={prices.currency} fallbackText="Nedostupná" />
           </div>
         </div>
         <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
           <div className="text-[11px] text-muted-foreground">Nejnižší cena · keyshopy</div>
           <div className="numeric mt-1 text-lg font-semibold text-primary" data-testid="ggdeals-keyshop-price">
-            {money(prices.currentKeyshopsCents,prices.currency)}
+            <PriceDisplay cents={prices.currentKeyshopsCents} currency={prices.currency} fallbackText="Nedostupná" />
           </div>
           <div className="mt-1 text-[11px] text-muted-foreground">
-            Historické minimum: {money(prices.historicalKeyshopsCents,prices.currency)}
+            Historické minimum: <PriceDisplay cents={prices.historicalKeyshopsCents} currency={prices.currency} fallbackText="Nedostupná" />
           </div>
         </div>
       </div>
       {steamPriceCents!==null && steamCurrency===prices.currency &&
         prices.currentKeyshopsCents!==null && prices.currentKeyshopsCents<steamPriceCents?
         <p className="text-xs text-muted-foreground">
-          Rozdíl oproti současné ceně Steamu: {money(steamPriceCents-prices.currentKeyshopsCents,prices.currency)}.
+          Rozdíl oproti současné ceně Steamu: <PriceDisplay cents={steamPriceCents-prices.currentKeyshopsCents} currency={prices.currency} />.
           Nejde o zaručenou úsporu po poplatcích.
         </p>:null}
       <p className="text-[11px] text-muted-foreground">
