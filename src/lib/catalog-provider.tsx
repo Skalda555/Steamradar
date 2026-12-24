@@ -7,7 +7,13 @@ import { fromStoreResult, withLiveMetadata } from "./live-game-mapping"
 import { localApiPost } from "./local-api"
 
 type LiveMode = "idle" | "search" | "deals"
-type CatalogPayload = { items: Parameters<typeof mapCatalogRows>[0]; total: number; catalog: CatalogApiStatus }
+type CatalogPayload = {
+  items: Parameters<typeof mapCatalogRows>[0]
+  total: number
+  page?: number
+  limit?: number
+  catalog: CatalogApiStatus
+}
 type CatalogContextValue = {
   baseGames: Game[]
   discoveryGames: Game[]
@@ -33,8 +39,12 @@ type CatalogContextValue = {
 }
 
 const CatalogContext = createContext<CatalogContextValue | null>(null)
-const CATALOG_URL = "/api/catalog?limit=50000&page=1&sort=discount"
+const CATALOG_PAGE_LIMIT = 50_000
 const REFRESH_POLL_MS = 3000
+
+function catalogPageUrl(page: number, limit = CATALOG_PAGE_LIMIT): string {
+  return `/api/catalog?limit=${limit}&page=${page}&sort=discount`
+}
 
 /** The whole discounted catalog is held in browser memory after one compressed API snapshot.
  * The browser loads the SQLite snapshot and calls the local API for on-demand Steam details.
@@ -73,8 +83,8 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
     return await response.json() as CatalogApiStatus
   }, [])
 
-  const fetchSnapshot = useCallback(async (): Promise<CatalogApiStatus> => {
-    const response = await fetch(localApiUrl(CATALOG_URL), { cache: "no-store", headers: { Accept: "application/json" } })
+  const fetchSnapshot = useCallback(async (retryAttempt = 0): Promise<CatalogApiStatus> => {
+    const response = await fetch(localApiUrl(catalogPageUrl(1)), { cache: "no-store", headers: { Accept: "application/json" } })
     const payload = await response.json() as CatalogPayload | { catalog?: CatalogApiStatus; error?: string }
     if (response.status === 202) {
       const pending = payload as { catalog?: CatalogApiStatus; error?: string }
@@ -85,20 +95,53 @@ export function CatalogProvider({ children }: { children: ReactNode }) {
         updateStatus(current)
         if (current.running) continue
         if (current.state !== "complete" || current.stale) {
+          if ((current.products ?? 0) > 0) {
+            const fallback = await fetchSnapshot(retryAttempt)
+            setSyncError(`Obnova selhala; zobrazuji poslední kompletní katalog. ${current.error ?? pending.error ?? ""}`.trim())
+            return fallback
+          }
           throw new Error(current.error ?? pending.error ?? "Naplnění katalogu se nezdařilo.")
         }
-        return await fetchSnapshot()
+        return await fetchSnapshot(retryAttempt)
       }
     }
     if (!response.ok) throw new Error((payload as { error?: string }).error ?? "Lokální katalog není dostupný.")
-    const result = payload as CatalogPayload
-    if (!Array.isArray(result.items) || result.items.length < result.total) {
+    const first = payload as CatalogPayload
+    if (!Array.isArray(first.items)) {
       throw new Error("API nevrátilo úplný katalog; neúplný výběr nebyl zobrazen.")
     }
-    setGames(mapCatalogRows(result.items))
+    const collected = [...first.items]
+    let latestCatalog = first.catalog
+    const pageLimit = first.limit && first.limit > 0 ? first.limit : CATALOG_PAGE_LIMIT
+    let page = 1
+    while (collected.length < first.total) {
+      page += 1
+      const pageResponse = await fetch(localApiUrl(catalogPageUrl(page, pageLimit)), {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      })
+      const pagePayload = await pageResponse.json() as CatalogPayload | { error?: string }
+      if (!pageResponse.ok) {
+        throw new Error((pagePayload as { error?: string }).error ?? "Lokální katalog není dostupný.")
+      }
+      const pageResult = pagePayload as CatalogPayload
+      if (
+        first.catalog?.lastSuccessAt !== undefined
+        && pageResult.catalog?.lastSuccessAt !== first.catalog.lastSuccessAt
+      ) {
+        if (retryAttempt < 1) return await fetchSnapshot(retryAttempt + 1)
+        throw new Error("Katalog se během načítání změnil; zkuste obnovit zobrazení.")
+      }
+      if (!Array.isArray(pageResult.items) || pageResult.items.length === 0) {
+        throw new Error("API nevrátilo úplný katalog; neúplný výběr nebyl zobrazen.")
+      }
+      collected.push(...pageResult.items)
+      latestCatalog = pageResult.catalog
+    }
+    setGames(mapCatalogRows(collected))
     loaded.current = true
-    updateStatus(result.catalog)
-    return result.catalog
+    updateStatus(latestCatalog)
+    return latestCatalog
   }, [readStatus, updateStatus])
 
   const watchRefresh = useCallback(async () => {

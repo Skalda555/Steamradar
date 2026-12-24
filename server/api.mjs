@@ -12,7 +12,8 @@ import { createRadarCache } from "./radar-cache.mjs"
 
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const STEAM_PAGE_SIZE = 100
-const MAX_STEAM_ITEMS = 50_000
+export const CATALOG_PAGE_LIMIT = 50_000
+const MAX_REPEATED_PAGES = 3
 const METACRITIC_MAX_PER_BATCH = 24
 const METACRITIC_RECHECK_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -398,7 +399,7 @@ export function createApiServer(options = {}) {
           sendJson(response, 400, { error: "Řazení nebo filtr Match Score vyžaduje parametr profile." })
           return
         }
-        const all = store.queryCatalog({ where, params, orderBy: sortExpression("name"), limit: 100_000, offset: 0 }).rows
+        const all = store.queryCatalog({ where, params, orderBy: sortExpression("name"), limit: null, offset: 0 }).rows
         const scored = all.map((game) => ({ game, score: scoreMatch(game, profile) }))
           .filter((entry) => entry.score !== null && entry.score >= filters.minMatch)
           .sort((a, b) => b.score - a.score || b.game.discount_percent - a.game.discount_percent)
@@ -517,10 +518,14 @@ export function createApiServer(options = {}) {
       const dictionary = await callSteam("fetchTagDictionary")
       const tagsAvailable = Array.isArray(dictionary) && dictionary.length > 0
       if (!tagsAvailable) throw new Error("Steam nevrátil slovník tagů; import nebyl publikován.")
-      const maxPages = kind === "sample" ? 1 : Math.ceil(MAX_STEAM_ITEMS / pageSize)
+      const maxPages = kind === "sample"
+        ? 1
+        : (Number.isSafeInteger(options.maxImportPages) && options.maxImportPages > 0 ? options.maxImportPages : null)
       let start = 0
       let finished = false
-      while (!finished && stats.pages < maxPages) {
+      let previousPageSignature = null
+      let repeatedPages = 0
+      while (!finished && (maxPages === null || stats.pages < maxPages)) {
         const page = await callSteam("fetchSalePage", start, pageSize)
         store.heartbeatImportLock(lockToken)
         stats.pages += 1
@@ -534,6 +539,16 @@ export function createApiServer(options = {}) {
           if (page.totalCount !== null && start < page.totalCount) throw new Error(`Steam page ${start} neobsahuje parsovatelné položky.`)
           finished = true
           break
+        }
+        const pageSignature = page.rows.map((row) => row.productKey ?? `${row.appid ?? ""}:${row.packageId ?? ""}`).join(",")
+        if (pageSignature && pageSignature === previousPageSignature) {
+          repeatedPages += 1
+          if (repeatedPages >= MAX_REPEATED_PAGES) {
+            throw new Error("Steam vrací opakující se stránky; stránkování se neposouvá.")
+          }
+        } else {
+          repeatedPages = 0
+          previousPageSignature = pageSignature
         }
         const saleRows = page.rows.filter((row) => row.discountPercent > 0)
         const appids = [...new Set(saleRows.filter((row) => row.appid).map((row) => row.appid))]
@@ -566,7 +581,6 @@ export function createApiServer(options = {}) {
           start += pageSize
           if (page.totalCount !== null && start >= page.totalCount) finished = true
           else if (page.totalCount === null && page.rows.length < pageSize) finished = true
-          if (!finished && start >= MAX_STEAM_ITEMS) throw new Error(`Katalog přesáhl bezpečný limit ${MAX_STEAM_ITEMS} položek.`)
         }
         await new Promise((resolve) => setImmediate(resolve))
       }
@@ -628,9 +642,9 @@ function parseFilters(search) {
   if (!new Set(["all", "game", "dlc", "package", "bundle", "software", "demo", "mod", "video", "guide", "music", "hardware", "unknown"]).has(type)) throw new Error("Neplatný typ položky.")
   return {
     page: integer("page", 1, 1, 1_000_000),
-    // The UI reads one consistent cache snapshot to apply its existing local
-    // filters and Match Score across the whole catalog in a single request.
-    limit: integer("limit", 30, 1, MAX_STEAM_ITEMS),
+    // Each API page returns up to CATALOG_PAGE_LIMIT rows; clients paginate
+    // across pages when the full catalog exceeds one page.
+    limit: integer("limit", 30, 1, CATALOG_PAGE_LIMIT),
     type,
     q: normalizeSearch(search.get("q") ?? "").slice(0, 100),
     minDiscount: integer("minDiscount", 0, 0, 100),

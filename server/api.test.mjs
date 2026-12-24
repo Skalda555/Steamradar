@@ -370,3 +370,211 @@ test("import endpoints reject weak server tokens even when the caller knows the 
   assert.equal(response.status, 503)
   assert.match((await response.json()).error, /alespoň 32 znaků/)
 })
+
+test("full import paginates past 50000 items, deduplicates, classifies products, and publishes complete catalog", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "steamradar-large-"))
+  const token = "large-catalog-test-token-with-at-least-thirty-two-chars"
+  const totalAvailable = 50_250
+  const pageSize = 2_500
+  const visitedOffsets = []
+  // 50,250 Steam rows:
+  // - index 0..50_099: unique apps (50,100 apps: every 10th is DLC, rest are games -> 45,090 games, 5,010 DLC)
+  // - index 50_100..50_149: 50 duplicate rows of app:1..app:50 (deduplication across pages)
+  // - index 50_150..50_199: 50 packages (sub:1..sub:50)
+  // - index 50_200..50_249: 50 bundles (bundle:1..bundle:50)
+  function buildRow(index) {
+    if (index < 50_100) {
+      const appid = index + 1
+      return {
+        productKey: `app:${appid}`,
+        appid,
+        packageId: null,
+        productType: "unknown",
+        name: `App ${appid}`,
+        headerImage: null,
+        steamUrl: `https://store.steampowered.com/app/${appid}/`,
+        currency: "EUR",
+        priceInitialCents: 2000,
+        priceFinalCents: 1000,
+        discountPercent: 50,
+        reviewPercent: 90,
+        reviewCount: 100,
+        releaseYear: 2024,
+        platforms: ["win"],
+      }
+    }
+    if (index < 50_150) {
+      const appid = (index - 50_100) + 1
+      return {
+        productKey: `app:${appid}`,
+        appid,
+        packageId: null,
+        productType: "unknown",
+        name: `App ${appid}`,
+        headerImage: null,
+        steamUrl: `https://store.steampowered.com/app/${appid}/`,
+        currency: "EUR",
+        priceInitialCents: 2000,
+        priceFinalCents: 1000,
+        discountPercent: 50,
+        reviewPercent: 90,
+        reviewCount: 100,
+        releaseYear: 2024,
+        platforms: ["win"],
+      }
+    }
+    if (index < 50_200) {
+      const packageId = (index - 50_150) + 1
+      return {
+        productKey: `sub:${packageId}`,
+        appid: null,
+        packageId,
+        productType: "package",
+        name: `Package ${packageId}`,
+        headerImage: null,
+        steamUrl: `https://store.steampowered.com/sub/${packageId}/`,
+        currency: "EUR",
+        priceInitialCents: 4000,
+        priceFinalCents: 2000,
+        discountPercent: 50,
+        reviewPercent: null,
+        reviewCount: null,
+        releaseYear: 2024,
+        platforms: ["win"],
+      }
+    }
+    const bundleId = (index - 50_200) + 1
+    return {
+      productKey: `bundle:${bundleId}`,
+      appid: null,
+      packageId: bundleId,
+      productType: "bundle",
+      name: `Bundle ${bundleId}`,
+      headerImage: null,
+      steamUrl: `https://store.steampowered.com/bundle/${bundleId}/`,
+      currency: "EUR",
+      priceInitialCents: 6000,
+      priceFinalCents: 3000,
+      discountPercent: 50,
+      reviewPercent: null,
+      reviewCount: null,
+      releaseYear: 2024,
+      platforms: ["win"],
+    }
+  }
+
+  const steam = {
+    async fetchSalePage(start, count) {
+      visitedOffsets.push(start)
+      const end = Math.min(totalAvailable, start + count)
+      const rows = []
+      for (let i = start; i < end; i += 1) rows.push(buildRow(i))
+      return { totalCount: totalAvailable, rows }
+    },
+    async fetchMetadata(appids) {
+      return appids.map((appid) => ({
+        appid,
+        appType: appid % 10 === 0 ? "dlc" : "game",
+        tags: ["Strategy"],
+        steamTagWeights: [{ id: 1, name: "Strategy", weight: 10, rank: 1 }],
+        genres: ["strategy"],
+        reviewPercent: 90,
+        reviewCount: 100,
+      }))
+    },
+    async fetchTagDictionary() {
+      return [{ tagid: 1, english_name: "Strategy" }]
+    },
+  }
+
+  const server = createApiServer({
+    dbPath: join(directory, "catalog.sqlite"),
+    steam,
+    importToken: token,
+    pageSize,
+    requestGapMs: 0,
+    autoRefresh: false,
+    rateLimit: { limit: 100, windowMs: 10_000 },
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  const status = await importFull(baseUrl, token)
+  assert.equal(status.state, "complete")
+  assert.equal(status.stale, false)
+  assert.equal(status.totalAvailable, 50_250)
+  assert.equal(status.steamItems, 50_250)
+  assert.equal(status.products, 50_200) // 50,100 unique apps + 50 packages + 50 bundles (50 duplicates collapsed)
+  assert.equal(status.games, 45_090)
+  assert.equal(status.dlc, 5_010)
+  assert.equal(status.packages, 100) // packages + bundles
+  assert.equal(status.stats.bundles, 50)
+  assert.equal(status.unknown, 0)
+  assert.ok(visitedOffsets.includes(50_000), "pagination must advance past offset 50,000")
+  assert.equal(visitedOffsets.at(-1), 50_000)
+
+  // Verify complete published catalog can be read across API pages without truncation
+  const page1 = await fetch(`${baseUrl}/api/catalog?limit=50000&page=1&sort=discount`).then((r) => r.json())
+  assert.equal(page1.total, 50_200)
+  assert.equal(page1.items.length, 50_000)
+  const page2 = await fetch(`${baseUrl}/api/catalog?limit=50000&page=2&sort=discount`).then((r) => r.json())
+  assert.equal(page2.total, 50_200)
+  assert.equal(page2.items.length, 200)
+  assert.equal(page1.items.length + page2.items.length, 50_200)
+})
+
+test("full import aborts on stuck repeating pages and preserves the previous complete catalog", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "steamradar-stuck-"))
+  const token = "stuck-pagination-test-token-with-at-least-thirty-two-chars"
+  let stuckMode = false
+  const steam = {
+    async fetchSalePage(start, count) {
+      if (stuckMode) {
+        return { totalCount: 100_000, rows: [sampleGames[0], sampleGames[2]] }
+      }
+      return { totalCount: 2, rows: [sampleGames[0], sampleGames[2]].slice(start, start + count) }
+    },
+    async fetchMetadata(appids) {
+      return appids.map((appid) => ({ appid, appType: "game", tags: ["Strategy"], steamTagWeights: [], genres: ["strategy"] }))
+    },
+    async fetchTagDictionary() { return [{ tagid: 1, english_name: "Strategy" }] },
+  }
+  const server = createApiServer({
+    dbPath: join(directory, "catalog.sqlite"),
+    steam,
+    importToken: token,
+    pageSize: 2,
+    requestGapMs: 0,
+    autoRefresh: false,
+    rateLimit: { limit: 100, windowMs: 10_000 },
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  t.after(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  const first = await importFull(baseUrl, token)
+  assert.equal(first.state, "complete")
+  assert.equal(first.games, 2)
+
+  stuckMode = true
+  const failed = await importFull(baseUrl, token)
+  assert.equal(failed.state, "stale")
+  assert.equal(failed.stale, true)
+  assert.match(failed.error, /opakující se stránky/)
+
+  // Previous complete catalog must still be returned intact
+  const preserved = await fetch(`${baseUrl}/api/catalog?limit=50000&page=1`).then((r) => r.json())
+  assert.equal(preserved.total, 2)
+  assert.deepEqual(preserved.items.map((g) => g.appid).sort((a, b) => a - b), [100, 102])
+})

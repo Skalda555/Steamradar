@@ -191,4 +191,62 @@ describe("local catalog UI integration", () => {
     expect(await screen.findByTestId("catalog-stale")).toHaveTextContent("Katalog je zastaralý")
     expect(screen.getByTestId("steam-count-note")).toHaveTextContent("2 her v lokálním katalogu")
   })
+
+  it("loads a multi-page catalog snapshot when total exceeds a single API page", async () => {
+    const pagedStatus = { ...catalogStatus, products: 3, games: 2 }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/api/import/status")) return new Response(JSON.stringify(pagedStatus), { status: 200 })
+      if (url.includes("/api/catalog") && url.includes("page=1")) {
+        return new Response(JSON.stringify({ items: [catalogRows[0]], total: 3, page: 1, limit: 1, catalog: pagedStatus }), { status: 200 })
+      }
+      if (url.includes("/api/catalog") && url.includes("page=2")) {
+        return new Response(JSON.stringify({ items: [catalogRows[1]], total: 3, page: 2, limit: 1, catalog: pagedStatus }), { status: 200 })
+      }
+      if (url.includes("/api/catalog") && url.includes("page=3")) {
+        return new Response(JSON.stringify({ items: [catalogRows[2]], total: 3, page: 3, limit: 1, catalog: pagedStatus }), { status: 200 })
+      }
+      throw new Error(`Unexpected request ${url}`)
+    }))
+
+    render(<UserDataProvider><CatalogProvider><DetailProvider><CatalogScreen/></DetailProvider></CatalogProvider></UserDataProvider>)
+
+    expect(await screen.findAllByTestId("game-card")).toHaveLength(2)
+    expect(screen.getByText("Alpha Tactics")).toBeInTheDocument()
+    expect(screen.getByText("Beta Adventure")).toBeInTheDocument()
+    const requests = vi.mocked(fetch).mock.calls.map(call => String(call[0]))
+    expect(requests.some(url => url.includes("page=1"))).toBe(true)
+    expect(requests.some(url => url.includes("page=2"))).toBe(true)
+    expect(requests.some(url => url.includes("page=3"))).toBe(true)
+  })
+
+  it("displays available games from the last complete catalog even when refresh failed", async () => {
+    const failedRefreshStatus = {
+      ...catalogStatus,
+      state: "stale",
+      stale: true,
+      running: false,
+      error: "Steam API returned HTTP 429",
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/api/import/status")) return new Response(JSON.stringify(failedRefreshStatus), { status: 200 })
+      if (url.includes("/api/catalog")) {
+        return new Response(JSON.stringify({ items: catalogRows, total: 3, page: 1, limit: 50000, catalog: failedRefreshStatus }), { status: 200 })
+      }
+      throw new Error(`Unexpected request ${url}`)
+    }))
+
+    render(<UserDataProvider><CatalogProvider><DetailProvider><CatalogScreen/></DetailProvider></CatalogProvider></UserDataProvider>)
+
+    expect(await screen.findAllByTestId("game-card")).toHaveLength(2)
+    expect(screen.getByText("Alpha Tactics")).toBeInTheDocument()
+    expect(screen.getByText("Beta Adventure")).toBeInTheDocument()
+    expect(screen.getAllByTestId("stat-card")[0]).toHaveTextContent("2")
+
+    fireEvent.click(screen.getByRole("button", { name: "Ověřit stav katalogu" }))
+    expect(await screen.findByTestId("catalog-stale")).toHaveTextContent("Katalog je zastaralý")
+    expect(screen.getAllByTestId("game-card")).toHaveLength(2)
+    expect(screen.getAllByTestId("stat-card")[0]).toHaveTextContent("2")
+  })
 })

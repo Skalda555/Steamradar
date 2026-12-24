@@ -260,10 +260,13 @@ export function createCatalogStore(db) {
   }
 
   function queryCatalog(options) {
-    const { where, params, orderBy, limit, offset } = options
+    const { where, params, orderBy, limit, offset = 0 } = options
     const total = db.prepare(`SELECT COUNT(*) AS count FROM catalog WHERE ${where}`).get(...params).count
-    const rows = db.prepare(`SELECT ${COLUMNS} FROM catalog WHERE ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset).map(decodeRow)
+    const rows = limit === null || limit === undefined
+      ? db.prepare(`SELECT ${COLUMNS} FROM catalog WHERE ${where} ORDER BY ${orderBy}`)
+        .all(...params).map(decodeRow)
+      : db.prepare(`SELECT ${COLUMNS} FROM catalog WHERE ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+        .all(...params, limit, offset).map(decodeRow)
     return { total, rows }
   }
 
